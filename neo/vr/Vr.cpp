@@ -41,6 +41,9 @@ idCVar vr_twoHandedGripDistance( "vr_twoHandedGripDistance", "1.5", CVAR_FLOAT |
 idCVar vr_twoHandedReleaseDistance( "vr_twoHandedReleaseDistance", "3.5", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Distance in inches to release two-handed grip (approx 8.9 cm)." );
 idCVar vr_twoHandedRecoilScale( "vr_twoHandedRecoilScale", "0.6", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Recoil multiplier when using two-handed grip." );
 
+// T-01: debug visualization of the grip geometry. Not archived on purpose: back to default after restart.
+idCVar vr_debugGrip( "vr_debugGrip", "1", CVAR_INTEGER | CVAR_GAME, "Grip debug visualization.\n 0 = Off\n 1 = Grip zones and points\n 2 = Also model attach joints", 0, 2 );
+
 //flashlight cvars
 
 idCVar vr_flashlightMode( "vr_flashlightMode", "3", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_GAME, "Flashlight mount.\n0 = Body\n1 = Head\n2 = Gun\n3= Hand ( if motion controls available.)" );

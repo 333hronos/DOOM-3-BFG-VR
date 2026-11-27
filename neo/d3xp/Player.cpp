@@ -15637,6 +15637,56 @@ void DebugCross( idVec3 origin, idMat3 axis, idVec4 color )
 	gameRenderWorld->DebugLine( color, origin - 3 * axis[2], origin + 3 * axis[2], 20 );
 }
 
+/*
+================
+T-01: grip debug drawing helpers (vr_debugGrip)
+================
+*/
+static void VRDebugDrawSphere( const idVec4& color, const idVec3& origin, float radius )
+{
+	gameRenderWorld->DebugSphere( color, idSphere( origin, radius ), 0, false );
+}
+
+static void VRDebugDrawCross( const idVec4& color, const idVec3& origin, const idMat3& axis, float size )
+{
+	gameRenderWorld->DebugLine( color, origin - axis[0] * size, origin + axis[0] * size, 0, false );
+	gameRenderWorld->DebugLine( color, origin - axis[1] * size, origin + axis[1] * size, 0, false );
+	gameRenderWorld->DebugLine( color, origin - axis[2] * size, origin + axis[2] * size, 0, false );
+}
+
+static void VRDebugDrawAxes( const idVec4& color, const idVec3& origin, const idMat3& axis, float size )
+{
+	gameRenderWorld->DebugLine( color, origin, origin + axis[0] * size, 0, false );
+	gameRenderWorld->DebugLine( color, origin, origin + axis[1] * size, 0, false );
+	gameRenderWorld->DebugLine( color, origin, origin + axis[2] * size, 0, false );
+}
+
+static void VRDebugDrawWeaponJoint( idWeapon* weapon, const char* jointName, const idVec4& color,
+									const idVec3& weaponOrigin, const idMat3& weaponAxis, float size )
+{
+	if ( !weapon )
+	{
+		return;
+	}
+
+	idAnimator* animator = weapon->GetAnimator();
+	if ( !animator )
+	{
+		return;
+	}
+
+	jointHandle_t joint = animator->GetJointHandle( jointName );
+	if ( joint == INVALID_JOINT )
+	{
+		return;
+	}
+
+	idVec3 jointPos;
+	idMat3 jointAxis;
+	animator->GetJointTransform( joint, gameLocal.time, jointPos, jointAxis );
+	VRDebugDrawCross( color, weaponOrigin + jointPos * weaponAxis, weaponAxis, size );
+}
+
 void idPlayer::CalculateViewMainHandPosVR(idVec3& origin, idMat3& axis)
 {
 	static idAngles angles;
@@ -16119,6 +16169,39 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 			{
 				commonVr->isTwoHanding = false;
 				wasTwoHanding = false;
+			}
+
+			// T-01: debug visualization of the grip geometry (vr_debugGrip)
+			if ( vr_debugGrip.GetInteger() > 0 )
+			{
+				const float gripRadius = vr_twoHandedGripDistance.GetFloat();
+				const idVec4 colorZone	= idVec4( 0.20f, 1.00f, 0.20f, 1.00f );
+				const idVec4 colorHint	= idVec4( 0.10f, 0.45f, 0.10f, 1.00f );
+				const idVec4 colorPoint	= idVec4( 1.00f, 0.10f, 0.10f, 1.00f );
+				const idVec4 colorPalm	= idVec4( 1.00f, 0.90f, 0.00f, 1.00f );
+				const idVec4 colorAxes	= idVec4( 1.00f, 1.00f, 1.00f, 1.00f );
+
+				// While gripped, the foregrip has already been re-aimed onto the off-hand.
+				// foregripWorldPos is the pre-grip candidate; twoHandGripWorldPos is where it actually is now.
+				const idVec3 debugGripPos = commonVr->isTwoHanding ? commonVr->twoHandGripWorldPos : foregripWorldPos;
+
+				// Capture zone (near hint) and the actual grab radius around the foregrip point
+				VRDebugDrawSphere( colorHint, debugGripPos, gripRadius * 2.0f );
+				VRDebugDrawSphere( colorZone, debugGripPos, gripRadius );
+
+				// Grab point and weapon rotation origin
+				VRDebugDrawCross( colorPoint, debugGripPos, weapAxis, 1.0f );
+				VRDebugDrawAxes( colorAxes, weapOrigin, weapAxis, 4.0f );
+
+				// Real off-hand palm position
+				VRDebugDrawSphere( colorPalm, offViewOrigin, 1.2f );
+
+				// Model attach joints (compare against the hardcoded offsets)
+				if ( vr_debugGrip.GetInteger() >= 2 )
+				{
+					VRDebugDrawWeaponJoint( weapon, "RhandAttacher", colorCyan, weapOrigin, weapAxis, 1.5f );
+					VRDebugDrawWeaponJoint( weapon, "LhandAttacher", colorMagenta, weapOrigin, weapAxis, 1.5f );
+				}
 			}
 		}
 		else

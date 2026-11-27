@@ -433,6 +433,7 @@ extern idCVar	vr_twoHandedMode;
 extern idCVar	vr_twoHandedGripDistance;
 extern idCVar	vr_twoHandedReleaseDistance;
 extern idCVar	vr_twoHandedRecoilScale;
+extern idCVar	vr_debugGrip;
 
 //extern idCVar	vr_viewModelArms;
 extern idCVar	vr_wristStatMon;
