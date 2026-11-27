@@ -1,11 +1,31 @@
-# Explicitly declare text files you want to always be normalized and converted
-# to native line endings on checkout.
+# ---------------------------------------------------------------------------
+# Политика переводов строк
+#   В репозитории: LF (нормализация при коммите)
+#   В рабочей копии (Windows): CRLF
+# Правило: добавлен файл — он подчиняется этим правилам автоматически.
+# ---------------------------------------------------------------------------
 
-# Declare files that will always have CRLF line endings on checkout.
-*.sln text eol=crlf
+* text=auto eol=crlf
+
+# Unix-скрипты должны оставаться с LF, иначе ломается запуск на Linux
+*.sh text eol=lf
 *.aas_player eol=lf
 
-# Denote all files that are truly binary and should not be modified.
+# Solution-файл Visual Studio — всегда CRLF
+*.sln text eol=crlf
+
+# Бинарные файлы: никогда не конвертировать
 *.png binary
 *.jpg binary
 *.tga binary
+*.ico binary
+*.dds binary
+*.lwo binary
+*.roq binary
+*.bik binary
+*.dll binary
+*.exe binary
+*.lib binary
+*.pdb binary
+*.dylib binary
+*.so binary
