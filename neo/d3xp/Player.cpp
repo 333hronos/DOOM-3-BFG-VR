@@ -16101,7 +16101,7 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 			offViewOrigin += offMotionPos * offViewAxis;
 
 			// Foregrip anchor in weapon coordinates (mirrors lateral offset for opposite handedness)
-			idVec3 fgOffset = foregripOffsets[int( currentWeaponEnum )];
+			idVec3 fgOffset = VR_GetForegripOffset( int( currentWeaponEnum ) );
 			if ( currentHand == 0 )
 			{
 				fgOffset.y = -fgOffset.y;

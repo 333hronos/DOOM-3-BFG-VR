@@ -44,6 +44,20 @@ idCVar vr_twoHandedRecoilScale( "vr_twoHandedRecoilScale", "0.6", CVAR_FLOAT | C
 // T-01: debug visualization of the grip geometry. Not archived on purpose: back to default after restart.
 idCVar vr_debugGrip( "vr_debugGrip", "1", CVAR_INTEGER | CVAR_GAME, "Grip debug visualization.\n 0 = Off\n 1 = Grip zones and points\n 2 = Also model attach joints", 0, 2 );
 
+// M0.1: live-tunable foregrip anchor per weapon (two-handed grip).
+// Format: three numbers in engine units (inches) = "forward left-right up-down".
+// Empty value means: use the built-in default from VR_GripDefault().
+idCVar vr_grip_chainsaw( "vr_grip_chainsaw", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for chainsaw: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_shotgun( "vr_grip_shotgun", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for shotgun: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_shotgun_double( "vr_grip_shotgun_double", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for double barrel shotgun: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_shotgun_double_mp( "vr_grip_shotgun_double_mp", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for double barrel shotgun (MP): \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_machinegun( "vr_grip_machinegun", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for machine gun: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_chaingun( "vr_grip_chaingun", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for chaingun: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_plasmagun( "vr_grip_plasmagun", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for plasma gun: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_rocketlauncher( "vr_grip_rocketlauncher", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for rocket launcher: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_bfg( "vr_grip_bfg", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for BFG: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+idCVar vr_grip_grabber( "vr_grip_grabber", "", CVAR_ARCHIVE | CVAR_GAME, "Foregrip offset for grabber: \"x y z\" in inches. Empty = built-in default. See vr_gripDump." );
+
 //flashlight cvars
 
 idCVar vr_flashlightMode( "vr_flashlightMode", "3", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_GAME, "Flashlight mount.\n0 = Body\n1 = Head\n2 = Gun\n3= Hand ( if motion controls available.)" );
@@ -2140,5 +2154,151 @@ void iVr::ForceChaperone(int which, bool force)
 	{
 		vr::VRChaperone()->ForceBoundsVisible(force);
 	}
+}
+
+//===================================================================
+// M0.1: weapon foregrip offsets for the two-handed grip
+//===================================================================
+
+// Built-in defaults. These are the values that used to be hardcoded in
+// d3xp/Weapon.h; kept identical so this change does not alter behavior.
+static idVec3 VR_GripDefault( int weapon )
+{
+	static const idVec3 table[int( WEAPON_NUM_WEAPONS )] = {	idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_NONE
+															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_FISTS
+															idVec3( 3.1f, -0.4f, 14.8f ),		// WEAPON_CHAINSAW
+															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_PISTOL
+															idVec3( 15.0f, -0.4f, -1.0f ),		// WEAPON_SHOTGUN
+															idVec3( 8.5f, -0.4f, 0.5f ),		// WEAPON_MACHINEGUN
+															idVec3( 7.0f, -0.4f, -3.5f ),		// WEAPON_CHAINGUN
+															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_HANDGRENADE
+															idVec3( 10.3f, -0.4f, -3.1f ),		// WEAPON_PLASMAGUN
+															idVec3( 13.2f, -0.4f, 2.0f ),		// WEAPON_ROCKETLAUNCHER
+															idVec3( 14.0f, -0.5f, 0.8f ),		// WEAPON_BFG
+															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_SOULCUBE
+															idVec3( 13.5f, -0.4f, -1.5f ),		// WEAPON_SHOTGUN_DOUBLE
+															idVec3( 13.5f, -0.4f, -1.5f ),		// WEAPON_SHOTGUN_DOUBLE_MP
+															idVec3( 12.5f, 0.0f, -1.5f ),		// WEAPON_GRABBER
+															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_ARTIFACT
+															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_PDA
+															idVec3( 0.0f, 0.0f, 0.0f )			// WEAPON_FLASHLIGHT
+	};
+
+	if ( weapon < 0 || weapon >= int( WEAPON_NUM_WEAPONS ) )
+	{
+		return vec3_zero;
+	}
+	return table[weapon];
+}
+
+struct vrGripCvar_t
+{
+	int			weapon;
+	idCVar*		cvar;
+	const char*	name;
+};
+
+static vrGripCvar_t vrGripCvars[] =
+{
+	{ WEAPON_CHAINSAW,			&vr_grip_chainsaw,			"chainsaw" },
+	{ WEAPON_SHOTGUN,			&vr_grip_shotgun,			"shotgun" },
+	{ WEAPON_SHOTGUN_DOUBLE,	&vr_grip_shotgun_double,	"shotgun_double" },
+	{ WEAPON_SHOTGUN_DOUBLE_MP,	&vr_grip_shotgun_double_mp,	"shotgun_double_mp" },
+	{ WEAPON_MACHINEGUN,		&vr_grip_machinegun,		"machinegun" },
+	{ WEAPON_CHAINGUN,			&vr_grip_chaingun,			"chaingun" },
+	{ WEAPON_PLASMAGUN,			&vr_grip_plasmagun,			"plasmagun" },
+	{ WEAPON_ROCKETLAUNCHER,	&vr_grip_rocketlauncher,	"rocketlauncher" },
+	{ WEAPON_BFG,				&vr_grip_bfg,				"bfg" },
+	{ WEAPON_GRABBER,			&vr_grip_grabber,			"grabber" }
+};
+
+static const int vrNumGripCvars = int( sizeof( vrGripCvars ) / sizeof( vrGripCvars[0] ) );
+
+// Empty text means "no override". Otherwise expect three floats.
+static bool VR_ParseGripOffset( const char* text, idVec3& out )
+{
+	out = vec3_zero;
+	if ( text == NULL || text[0] == '\0' )
+	{
+		return false;
+	}
+
+	float x = 0.0f;
+	float y = 0.0f;
+	float z = 0.0f;
+	if ( sscanf( text, "%f %f %f", &x, &y, &z ) != 3 )
+	{
+		return false;
+	}
+
+	out.Set( x, y, z );
+	return true;
+}
+
+static void VR_GripDump_f( const idCmdArgs& args )
+{
+	common->Printf( "Foregrip offsets, inches (forward / left-right / up-down):\n" );
+	for ( int i = 0; i < vrNumGripCvars; i++ )
+	{
+		const idVec3 def = VR_GripDefault( vrGripCvars[i].weapon );
+		const char* override = vrGripCvars[i].cvar->GetString();
+		common->Printf( "  %-18s default %6.2f %6.2f %6.2f   override: %s\n",
+			vrGripCvars[i].name, def.x, def.y, def.z,
+			( override != NULL && override[0] != '\0' ) ? override : "(none)" );
+	}
+}
+
+static void VR_GripReset_f( const idCmdArgs& args )
+{
+	for ( int i = 0; i < vrNumGripCvars; i++ )
+	{
+		vrGripCvars[i].cvar->SetString( "" );
+	}
+	common->Printf( "Foregrip offsets reset to built-in defaults.\n" );
+}
+
+static void VR_GripCommandsOnce( void )
+{
+	static bool done = false;
+	if ( done )
+	{
+		return;
+	}
+	done = true;
+
+	cmdSystem->AddCommand( "vr_gripDump", VR_GripDump_f, CMD_FL_SYSTEM | CMD_FL_GAME, "prints weapon foregrip offsets" );
+	cmdSystem->AddCommand( "vr_gripReset", VR_GripReset_f, CMD_FL_SYSTEM | CMD_FL_GAME, "resets weapon foregrip offsets to built-in defaults" );
+}
+
+idVec3 VR_GetForegripOffset( int weapon )
+{
+	idVec3 offset = VR_GripDefault( weapon );
+
+	VR_GripCommandsOnce();
+
+	// Warn once per weapon if the override is set but cannot be parsed.
+	static bool warned[int( WEAPON_NUM_WEAPONS )] = {};
+
+	for ( int i = 0; i < vrNumGripCvars; i++ )
+	{
+		if ( vrGripCvars[i].weapon == weapon )
+		{
+			const char* text = vrGripCvars[i].cvar->GetString();
+			idVec3 tuned = vec3_zero;
+			if ( VR_ParseGripOffset( text, tuned ) )
+			{
+				offset = tuned;
+			}
+			else if ( text != NULL && text[0] != '\0' && !warned[weapon] )
+			{
+				warned[weapon] = true;
+				common->Warning( "%s is set to \"%s\"; expected three numbers \"x y z\". Using built-in default.",
+					vrGripCvars[i].cvar->GetName(), text );
+			}
+			break;
+		}
+	}
+
+	return offset;
 }
 

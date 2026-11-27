@@ -435,6 +435,22 @@ extern idCVar	vr_twoHandedReleaseDistance;
 extern idCVar	vr_twoHandedRecoilScale;
 extern idCVar	vr_debugGrip;
 
+// M0.1: per-weapon foregrip anchor offsets, "x y z" in inches; empty = built-in default
+extern idCVar	vr_grip_chainsaw;
+extern idCVar	vr_grip_shotgun;
+extern idCVar	vr_grip_shotgun_double;
+extern idCVar	vr_grip_shotgun_double_mp;
+extern idCVar	vr_grip_machinegun;
+extern idCVar	vr_grip_chaingun;
+extern idCVar	vr_grip_plasmagun;
+extern idCVar	vr_grip_rocketlauncher;
+extern idCVar	vr_grip_bfg;
+extern idCVar	vr_grip_grabber;
+
+// M0.1: foregrip anchor offset for the given weapon (engine units = inches).
+// Returns the built-in default, or the per-weapon CVar override when it is set.
+idVec3			VR_GetForegripOffset( int weapon );
+
 //extern idCVar	vr_viewModelArms;
 extern idCVar	vr_wristStatMon;
 extern idCVar	vr_disableWeaponAnimation;
