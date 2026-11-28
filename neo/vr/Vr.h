@@ -131,6 +131,7 @@ public:
 	void				MotionControlGetTouchController( int hand, idVec3 &position, idQuat &rotation );
 	void				MotionControllerSetHapticOculus( float low, float hi );
 	void				MotionControllerSetHapticOpenVR( int hand, unsigned short value );
+	void				HapticPulseOnHand( int hand, int durationMicroSec );
 	
 	void				MSAAResolve( void );
 	void				FXAAResolve( idImage * leftCurrent, idImage * rightCurrent );
@@ -418,6 +419,28 @@ private:
 	
 };
 
+// M0.2: haptic feedback for the two-handed grip.
+// One short tick per event, each with its own length in ms (see vr_hapticGrip*).
+enum vrHapticEvent_t
+{
+	// The support hand has just entered the capture box: "you can grab now".
+	VR_HAPTIC_GRIP_READY = 0,
+	// The support hand has left the capture box: "you cannot grab any more".
+	VR_HAPTIC_GRIP_LEAVE,
+	VR_HAPTIC_GRIP_ENGAGE,
+	VR_HAPTIC_GRIP_RELEASE
+};
+
+void			VR_GripHaptic( int hand, vrHapticEvent_t event );
+// Delivers a zone tick that had to be delayed to keep the spacing (call every frame).
+void			VR_GripHapticTick( void );
+// Forgets the zone state when the weapon is not two-handable anymore.
+void			VR_GripHapticResetZone( void );
+// Marks the zone as "not announced" while the weapon is gripped (box means nothing then).
+void			VR_GripHapticForgetZoneAnnounce( void );
+// How far the support hand is outside the grip box, in cm (updates the re-arm state).
+void			VR_GripHapticZoneDepth( float depthCm );
+
 #endif
 
 extern idCVar	vr_scale;
@@ -433,6 +456,9 @@ extern idCVar	vr_twoHandedMode;
 extern idCVar	vr_twoHandedGripDistance;
 extern idCVar	vr_twoHandedReleaseDistance;
 extern idCVar	vr_twoHandedRecoilScale;
+extern idCVar	vr_gripBoxForward;
+extern idCVar	vr_gripBoxSide;
+extern idCVar	vr_gripBoxUp;
 extern idCVar	vr_debugGrip;
 
 // M0.1: per-weapon foregrip anchor offsets, "x y z" in inches; empty = built-in default
@@ -450,6 +476,16 @@ extern idCVar	vr_grip_grabber;
 // M0.1: foregrip anchor offset for the given weapon (engine units = inches).
 // Returns the built-in default, or the per-weapon CVar override when it is set.
 idVec3			VR_GetForegripOffset( int weapon );
+
+// M0.2: the haptic enum and functions are declared inside the include guard (above the #endif).
+extern idCVar	vr_hapticGrip;
+extern idCVar	vr_hapticGripScale;
+extern idCVar	vr_hapticGripReady;
+extern idCVar	vr_hapticGripLeave;
+extern idCVar	vr_hapticGripEngage;
+extern idCVar	vr_hapticGripRelease;
+extern idCVar	vr_hapticGripGap;
+extern idCVar	vr_hapticGripRearmDist;
 
 //extern idCVar	vr_viewModelArms;
 extern idCVar	vr_wristStatMon;

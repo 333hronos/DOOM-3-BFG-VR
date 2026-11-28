@@ -2362,7 +2362,9 @@ void RB_ShowDebugLines()
 	
 	if( !r_debugLineDepthTest.GetBool() )
 	{
-		GL_State( GLS_POLYMODE_LINE | GLS_DEPTHFUNC_ALWAYS );
+		// Alpha blending so debug lines with color[3] < 1 are drawn translucent.
+		// Lines with alpha 1.0 look exactly as before.
+		GL_State( GLS_POLYMODE_LINE | GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
 	}
 	else
 	{
@@ -2376,7 +2378,7 @@ void RB_ShowDebugLines()
 	{
 		if( !line->depthTest )
 		{
-			glColor3fv( line->rgb.ToFloatPtr() );
+			glColor4fv( line->rgb.ToFloatPtr() );
 			glVertex3fv( line->start.ToFloatPtr() );
 			glVertex3fv( line->end.ToFloatPtr() );
 		}

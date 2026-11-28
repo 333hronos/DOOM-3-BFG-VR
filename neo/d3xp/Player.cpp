@@ -15661,6 +15661,31 @@ static void VRDebugDrawAxes( const idVec4& color, const idVec3& origin, const id
 	gameRenderWorld->DebugLine( color, origin, origin + axis[2] * size, 0, false );
 }
 
+// Wireframe box aligned with the weapon axes: 0 = along the barrel, 1 = across, 2 = up.
+static void VRDebugDrawBox( const idVec4& color, const idVec3& center, const idMat3& axis, const idVec3& halfSize )
+{
+	idVec3 corner[8];
+	for ( int i = 0; i < 8; i++ )
+	{
+		const float sx = ( i & 1 ) ? halfSize.x : -halfSize.x;
+		const float sy = ( i & 2 ) ? halfSize.y : -halfSize.y;
+		const float sz = ( i & 4 ) ? halfSize.z : -halfSize.z;
+		corner[i] = center + axis[0] * sx + axis[1] * sy + axis[2] * sz;
+	}
+
+	static const int edges[12][2] =
+	{
+		{ 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 },
+		{ 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 },
+		{ 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 }
+	};
+
+	for ( int i = 0; i < 12; i++ )
+	{
+		gameRenderWorld->DebugLine( color, corner[edges[i][0]], corner[edges[i][1]], 0, false );
+	}
+}
+
 static void VRDebugDrawWeaponJoint( idWeapon* weapon, const char* jointName, const idVec4& color,
 									const idVec3& weaponOrigin, const idMat3& weaponAxis, float size )
 {
@@ -15801,6 +15826,10 @@ void idPlayer::CalculateViewOffHandPosVR( idVec3& origin, idMat3& axis )
 		axis = firstPersonViewAxis;
 	}
 }
+
+// M0.2: grip haptics state - zone edges, engage, release
+static bool vrGripInsideNow = false;
+static bool vrGripWasGripping = false;
 
 void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 {
@@ -16108,8 +16137,30 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 			}
 			idVec3 foregripWorldPos = weapOrigin + fgOffset.x * weapAxis[0] + fgOffset.y * weapAxis[1] + fgOffset.z * weapAxis[2];
 
-			float gripDistance = ( offViewOrigin - foregripWorldPos ).Length();
-			if ( gripDistance <= vr_twoHandedGripDistance.GetFloat() * 2.0f )
+			// GRIP-01: capture volume is a box aligned with the weapon, centred on the foregrip anchor.
+			// vr_gripBox* are full sizes in cm; the engine unit is an inch, so convert the halves.
+			const float cmToInch = 1.0f / 2.54f;
+			const idVec3 gripHalfSize(
+				vr_gripBoxForward.GetFloat() * 0.5f * cmToInch,
+				vr_gripBoxSide.GetFloat() * 0.5f * cmToInch,
+				vr_gripBoxUp.GetFloat() * 0.5f * cmToInch );
+
+			// Off-hand position relative to the anchor, in weapon axes: 0 = barrel, 1 = across, 2 = up
+			const idVec3 gripRel = offViewOrigin - foregripWorldPos;
+			const float gripRelFwd = gripRel * weapAxis[0];
+			const float gripRelSide = gripRel * weapAxis[1];
+			const float gripRelUp = gripRel * weapAxis[2];
+
+			const bool insideGripBox =
+				idMath::Fabs( gripRelFwd ) <= gripHalfSize.x &&
+				idMath::Fabs( gripRelSide ) <= gripHalfSize.y &&
+				idMath::Fabs( gripRelUp ) <= gripHalfSize.z;
+
+			// Near hint: the same box grown by vr_twoHandedGripDistance on every axis
+			const float gripHintMargin = vr_twoHandedGripDistance.GetFloat();
+			if ( idMath::Fabs( gripRelFwd ) <= gripHalfSize.x + gripHintMargin &&
+				 idMath::Fabs( gripRelSide ) <= gripHalfSize.y + gripHintMargin &&
+				 idMath::Fabs( gripRelUp ) <= gripHalfSize.z + gripHintMargin )
 			{
 				commonVr->nearForegrip = true;
 			}
@@ -16127,8 +16178,8 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 			}
 			else
 			{
-				// Not gripped: require support hand to be immediately at the foregrip AND grip button pressed
-				if ( gripDistance <= vr_twoHandedGripDistance.GetFloat() && offGripHeld )
+				// Not gripped: require support hand to be inside the capture box AND grip button pressed
+				if ( insideGripBox && offGripHeld )
 				{
 					shouldTwoHand = true;
 				}
@@ -16171,23 +16222,74 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 				wasTwoHanding = false;
 			}
 
+			// M0.2: grip haptics. A zone tick means "you can grab right now" or "you cannot".
+			// The entry tick also plays when the grab happens on the same frame (Grip held).
+			// While the weapon is gripped the box means nothing, so no other zone ticks.
+			const bool gripStarted = ( commonVr->isTwoHanding && !vrGripWasGripping );
+
+			// How far the hand is outside the box, cm: used to re-arm the entry tick.
+			float outsideInch = idMath::Fabs( gripRelFwd ) - gripHalfSize.x;
+			if ( idMath::Fabs( gripRelSide ) - gripHalfSize.y > outsideInch )
+			{
+				outsideInch = idMath::Fabs( gripRelSide ) - gripHalfSize.y;
+			}
+			if ( idMath::Fabs( gripRelUp ) - gripHalfSize.z > outsideInch )
+			{
+				outsideInch = idMath::Fabs( gripRelUp ) - gripHalfSize.z;
+			}
+			if ( outsideInch < 0.0f )
+			{
+				outsideInch = 0.0f;
+			}
+			VR_GripHapticZoneDepth( outsideInch * 2.54f );
+
+			VR_GripHapticTick();
+
+			if ( insideGripBox && !vrGripInsideNow )
+			{
+				if ( !commonVr->isTwoHanding || gripStarted )
+				{
+					VR_GripHaptic( offHand, VR_HAPTIC_GRIP_READY );
+				}
+			}
+			else if ( !insideGripBox && vrGripInsideNow && !commonVr->isTwoHanding )
+			{
+				VR_GripHaptic( offHand, VR_HAPTIC_GRIP_LEAVE );
+			}
+			vrGripInsideNow = insideGripBox;
+
+			if ( commonVr->isTwoHanding )
+			{
+				// While gripping the box means nothing: the first entry after a release
+				// must tick again instead of looking like a duplicate.
+				VR_GripHapticForgetZoneAnnounce();
+			}
+
+			if ( gripStarted )
+			{
+				VR_GripHaptic( offHand, VR_HAPTIC_GRIP_ENGAGE );
+			}
+			else if ( !commonVr->isTwoHanding && vrGripWasGripping )
+			{
+				VR_GripHaptic( offHand, VR_HAPTIC_GRIP_RELEASE );
+			}
+			vrGripWasGripping = commonVr->isTwoHanding;
+
 			// T-01: debug visualization of the grip geometry (vr_debugGrip)
 			if ( vr_debugGrip.GetInteger() > 0 )
 			{
-				const float gripRadius = vr_twoHandedGripDistance.GetFloat();
-				const idVec4 colorZone	= idVec4( 0.20f, 1.00f, 0.20f, 1.00f );
-				const idVec4 colorHint	= idVec4( 0.10f, 0.45f, 0.10f, 1.00f );
-				const idVec4 colorPoint	= idVec4( 1.00f, 0.10f, 0.10f, 1.00f );
-				const idVec4 colorPalm	= idVec4( 1.00f, 0.90f, 0.00f, 1.00f );
-				const idVec4 colorAxes	= idVec4( 1.00f, 1.00f, 1.00f, 1.00f );
+				const idVec4 colorZone	= idVec4( 0.20f, 1.00f, 0.20f, 0.45f );
+				const idVec4 colorHint	= idVec4( 0.10f, 0.45f, 0.10f, 0.30f );
+				const idVec4 colorPoint	= idVec4( 1.00f, 0.10f, 0.10f, 0.90f );
+				const idVec4 colorPalm	= idVec4( 1.00f, 0.90f, 0.00f, 0.90f );
+				const idVec4 colorAxes	= idVec4( 1.00f, 1.00f, 1.00f, 0.70f );
 
 				// While gripped, the foregrip has already been re-aimed onto the off-hand.
 				// foregripWorldPos is the pre-grip candidate; twoHandGripWorldPos is where it actually is now.
 				const idVec3 debugGripPos = commonVr->isTwoHanding ? commonVr->twoHandGripWorldPos : foregripWorldPos;
 
-				// Capture zone (near hint) and the actual grab radius around the foregrip point
-				VRDebugDrawSphere( colorHint, debugGripPos, gripRadius * 2.0f );
-				VRDebugDrawSphere( colorZone, debugGripPos, gripRadius );
+				// Capture box around the foregrip point
+				VRDebugDrawBox( colorZone, debugGripPos, weapAxis, gripHalfSize );
 
 				// Grab point and weapon rotation origin
 				VRDebugDrawCross( colorPoint, debugGripPos, weapAxis, 1.0f );
@@ -16196,9 +16298,12 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 				// Real off-hand palm position
 				VRDebugDrawSphere( colorPalm, offViewOrigin, 1.2f );
 
-				// Model attach joints (compare against the hardcoded offsets)
+				// Detail level: the near-hint volume and the model attach joints
 				if ( vr_debugGrip.GetInteger() >= 2 )
 				{
+					const idVec3 hintHalfSize = gripHalfSize + idVec3( gripHintMargin, gripHintMargin, gripHintMargin );
+					VRDebugDrawBox( colorHint, debugGripPos, weapAxis, hintHalfSize );
+
 					VRDebugDrawWeaponJoint( weapon, "RhandAttacher", colorCyan, weapOrigin, weapAxis, 1.5f );
 					VRDebugDrawWeaponJoint( weapon, "LhandAttacher", colorMagenta, weapOrigin, weapAxis, 1.5f );
 				}
@@ -16208,6 +16313,11 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 		{
 			commonVr->isTwoHanding = false;
 			wasTwoHanding = false;
+
+			// M0.2: weapon is not two-handable or gripping is disabled - forget the haptic state
+			vrGripInsideNow = false;
+			vrGripWasGripping = false;
+			VR_GripHapticResetZone();
 		}
 
 		//DebugCross( weapOrigin, weapAxis, colorYellow );

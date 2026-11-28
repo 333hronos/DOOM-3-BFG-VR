@@ -37,9 +37,26 @@ idCVar vr_weaponHand( "vr_weaponHand", "0", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_G
 
 // Two-handed weapon aiming CVars
 idCVar vr_twoHandedMode( "vr_twoHandedMode", "1", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_GAME, "Enable two-handed weapon gripping.\n 0 = Disabled\n 1 = Proximity\n 2 = Grip Button Required\n", 0, 2 );
-idCVar vr_twoHandedGripDistance( "vr_twoHandedGripDistance", "1.5", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Distance in inches to engage two-handed grip (approx 3.8 cm)." );
+idCVar vr_twoHandedGripDistance( "vr_twoHandedGripDistance", "1.5", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Near-grip hint margin in inches added around the capture box (approx 3.8 cm). Grip itself is decided by the box (vr_gripBox*)." );
 idCVar vr_twoHandedReleaseDistance( "vr_twoHandedReleaseDistance", "3.5", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Distance in inches to release two-handed grip (approx 8.9 cm)." );
 idCVar vr_twoHandedRecoilScale( "vr_twoHandedRecoilScale", "0.6", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Recoil multiplier when using two-handed grip." );
+
+// GRIP-01: capture volume is a box aligned with the weapon, centred on the foregrip anchor.
+// Sizes are full sizes in cm (the doc asks for >= 6 x 6 x 10 cm).
+idCVar vr_gripBoxForward( "vr_gripBoxForward", "12", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Capture box length along the barrel, cm (full size). Tuned to 12 by owner; doc minimum 10." );
+idCVar vr_gripBoxSide( "vr_gripBoxSide", "8", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Capture box width across the weapon, cm (full size). Doc minimum 6; 8 keeps the old 3-inch round zone tolerance." );
+idCVar vr_gripBoxUp( "vr_gripBoxUp", "8", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Capture box height, cm (full size). Doc minimum 6; 8 keeps the old 3-inch round zone tolerance." );
+
+// M0.2: haptics for the two-handed grip. Each event has its own length in ms.
+// On this OpenVR API the pulse amplitude is fixed, so a shorter pulse feels weaker.
+idCVar vr_hapticGrip( "vr_hapticGrip", "1", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_GAME, "Haptics for the two-handed grip.\n 0 = Off\n 1 = On", 0, 1 );
+idCVar vr_hapticGripScale( "vr_hapticGripScale", "1.0", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Global multiplier for all four grip haptic lengths.", 0.0f, 3.0f );
+idCVar vr_hapticGripReady( "vr_hapticGripReady", "3", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the 'hand entered the grip box' tick, ms. 0 = off. Range 1..100; 1-3 is a light touch.", 0.0f, 100.0f );
+idCVar vr_hapticGripLeave( "vr_hapticGripLeave", "3", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the 'hand left the grip box' tick, ms. 0 = off. Range 1..100.", 0.0f, 100.0f );
+idCVar vr_hapticGripEngage( "vr_hapticGripEngage", "0", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the 'grip engaged' tick, ms. 0 = off: the button press is felt anyway.", 0.0f, 100.0f );
+idCVar vr_hapticGripRelease( "vr_hapticGripRelease", "0", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the 'grip released' tick, ms. 0 = off.", 0.0f, 100.0f );
+idCVar vr_hapticGripGap( "vr_hapticGripGap", "60", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Base spacing between two zone ticks, ms. The real spacing adds 2x(ready+leave) so longer ticks stay distinguishable. 0 = no spacing.", 0.0f, 500.0f );
+idCVar vr_hapticGripRearmDist( "vr_hapticGripRearmDist", "2", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "How far (cm) the support hand must get outside the grip box before a new zone entry ticks again. Stops chatter at the edge.", 0.0f, 20.0f );
 
 // T-01: debug visualization of the grip geometry. Not archived on purpose: back to default after restart.
 idCVar vr_debugGrip( "vr_debugGrip", "1", CVAR_INTEGER | CVAR_GAME, "Grip debug visualization.\n 0 = Off\n 1 = Grip zones and points\n 2 = Also model attach joints", 0, 2 );
@@ -1990,6 +2007,46 @@ void iVr::MotionControllerSetHapticOpenVR( int hand, unsigned short value )
 
 /*
 ==============
+iVr::HapticPulseOnHand
+Short pulse to one controller, used by the grip haptic layer (M0.2).
+==============
+*/
+void iVr::HapticPulseOnHand( int hand, int durationMicroSec )
+{
+	if ( !hasHMD || motionControlType != MOTION_STEAMVR || m_pHMD == NULL )
+	{
+		return;
+	}
+
+	if ( durationMicroSec < 1000 )
+	{
+		durationMicroSec = 1000;
+	}
+	else if ( durationMicroSec > 65535 )
+	{
+		durationMicroSec = 65535;
+	}
+
+	vr::TrackedDeviceIndex_t deviceNo;
+	if ( hand == HAND_RIGHT )
+	{
+		deviceNo = vr::VRSystem()->GetTrackedDeviceIndexForControllerRole( vr::TrackedControllerRole_RightHand );
+	}
+	else
+	{
+		deviceNo = vr::VRSystem()->GetTrackedDeviceIndexForControllerRole( vr::TrackedControllerRole_LeftHand );
+	}
+
+	if ( deviceNo == vr::k_unTrackedDeviceIndexInvalid )
+	{
+		return;
+	}
+
+	m_pHMD->TriggerHapticPulse( deviceNo, 0, (unsigned short)durationMicroSec );
+}
+
+/*
+==============
 iVr::CalcAimMove
 Pass the controller yaw & pitch changes.
 Indepent weapon view angles will be updated,
@@ -2168,9 +2225,9 @@ static idVec3 VR_GripDefault( int weapon )
 															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_FISTS
 															idVec3( 3.1f, -0.4f, 14.8f ),		// WEAPON_CHAINSAW
 															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_PISTOL
-															idVec3( 15.0f, -0.4f, -1.0f ),		// WEAPON_SHOTGUN
-															idVec3( 8.5f, -0.4f, 0.5f ),		// WEAPON_MACHINEGUN
-															idVec3( 7.0f, -0.4f, -3.5f ),		// WEAPON_CHAINGUN
+															idVec3( 16.0f, -1.5f, -0.5f ),		// WEAPON_SHOTGUN tuned 2026-11-28
+															idVec3( 8.5f, -1.2f, 0.0f ),		// WEAPON_MACHINEGUN tuned 2026-11-28
+															idVec3( 7.0f, -1.5f, -2.0f ),		// WEAPON_CHAINGUN tuned 2026-11-28
 															idVec3( 0.0f, 0.0f, 0.0f ),			// WEAPON_HANDGRENADE
 															idVec3( 10.3f, -0.4f, -3.1f ),		// WEAPON_PLASMAGUN
 															idVec3( 13.2f, -0.4f, 2.0f ),		// WEAPON_ROCKETLAUNCHER
@@ -2302,3 +2359,172 @@ idVec3 VR_GetForegripOffset( int weapon )
 	return offset;
 }
 
+//===================================================================
+// M0.2: grip haptics
+// One short tick per event, sent to one hand. Each event has its own
+// length in ms. Zone ticks (enter/leave) keep a guaranteed spacing so
+// a fast pass gives two separate clicks instead of one merged buzz.
+//===================================================================
+
+static int vrHapticNextZoneMs = 0;		// earliest time the next zone tick may sound
+static int vrHapticPendingEvent = -1;	// zone event waiting for its turn
+static int vrHapticPendingHand = -1;
+static int vrHapticPendingSinceMs = 0;
+static int vrHapticLastZoneEvent = -1;	// last zone event that was actually played
+static bool vrHapticZoneArmed = true;	// a new zone entry is allowed to tick
+
+static void VR_MarkZoneEventPlayed( vrHapticEvent_t event )
+{
+	vrHapticLastZoneEvent = event;
+
+	// After the "left the box" tick, a new entry is silent until the hand
+	// moves clearly away from the box. This kills chatter at the edge but
+	// still lets a deliberate return tick again.
+	if ( event == VR_HAPTIC_GRIP_LEAVE )
+	{
+		vrHapticZoneArmed = false;
+	}
+}
+
+void VR_GripHapticZoneDepth( float depthCm )
+{
+	if ( !vrHapticZoneArmed && depthCm >= vr_hapticGripRearmDist.GetFloat() )
+	{
+		vrHapticZoneArmed = true;
+	}
+}
+
+static void VR_GripHapticPulse( int hand, float durationMs )
+{
+	const int microSec = int( durationMs * 1000.0f + 0.5f );
+	if ( microSec < 1000 )
+	{
+		return;
+	}
+
+	commonVr->HapticPulseOnHand( hand, microSec );
+}
+
+static float VR_HapticEventLengthMs( vrHapticEvent_t event )
+{
+	switch ( event )
+	{
+		case VR_HAPTIC_GRIP_READY:		return vr_hapticGripReady.GetFloat();
+		case VR_HAPTIC_GRIP_LEAVE:		return vr_hapticGripLeave.GetFloat();
+		case VR_HAPTIC_GRIP_ENGAGE:		return vr_hapticGripEngage.GetFloat();
+		case VR_HAPTIC_GRIP_RELEASE:	return vr_hapticGripRelease.GetFloat();
+		default:						return 0.0f;
+	}
+}
+
+static void VR_PlayGripHaptic( int hand, vrHapticEvent_t event )
+{
+	const float durationMs = VR_HapticEventLengthMs( event ) * vr_hapticGripScale.GetFloat();
+	VR_GripHapticPulse( hand, durationMs );
+}
+
+static int VR_GripZoneGapMs( void )
+{
+	// Longer clicks need more room to be heard as two separate signals.
+	const float gap = vr_hapticGripGap.GetFloat()
+		+ 2.0f * ( vr_hapticGripReady.GetFloat() + vr_hapticGripLeave.GetFloat() );
+	return int( gap + 0.5f );
+}
+
+void VR_GripHaptic( int hand, vrHapticEvent_t event )
+{
+	if ( !vr_hapticGrip.GetBool() )
+	{
+		return;
+	}
+
+	if ( hand != HAND_LEFT && hand != HAND_RIGHT )
+	{
+		return;
+	}
+
+	if ( event == VR_HAPTIC_GRIP_READY || event == VR_HAPTIC_GRIP_LEAVE )
+	{
+		// After leaving the box, entries stay silent until the hand moves away.
+		if ( event == VR_HAPTIC_GRIP_READY && !vrHapticZoneArmed )
+		{
+			vrHapticPendingEvent = -1;
+			return;
+		}
+
+		// Nothing to say if this state was already announced.
+		if ( event == vrHapticLastZoneEvent )
+		{
+			vrHapticPendingEvent = -1;
+			return;
+		}
+
+		const int now = Sys_Milliseconds();
+		if ( now >= vrHapticNextZoneMs )
+		{
+			VR_PlayGripHaptic( hand, event );
+			VR_MarkZoneEventPlayed( event );
+			vrHapticNextZoneMs = now + VR_GripZoneGapMs();
+			vrHapticPendingEvent = -1;
+		}
+		else
+		{
+			// Too early: keep it and play when the spacing allows (dropped if it expires).
+			vrHapticPendingEvent = event;
+			vrHapticPendingHand = hand;
+			vrHapticPendingSinceMs = now;
+		}
+		return;
+	}
+
+	// Grab and release are never delayed.
+	VR_PlayGripHaptic( hand, event );
+}
+
+void VR_GripHapticTick( void )
+{
+	if ( vrHapticPendingEvent < 0 )
+	{
+		return;
+	}
+
+	const int now = Sys_Milliseconds();
+
+	// If the pending tick could not be delivered for a long time (weapon changed,
+	// gripping started), do not fire it out of context.
+	if ( now - vrHapticPendingSinceMs > 500 )
+	{
+		vrHapticPendingEvent = -1;
+		return;
+	}
+
+	if ( now < vrHapticNextZoneMs )
+	{
+		return;
+	}
+
+	const int hand = vrHapticPendingHand;
+	const vrHapticEvent_t event = (vrHapticEvent_t)vrHapticPendingEvent;
+	vrHapticPendingEvent = -1;
+
+	VR_PlayGripHaptic( hand, event );
+	VR_MarkZoneEventPlayed( event );
+	vrHapticNextZoneMs = now + VR_GripZoneGapMs();
+}
+
+void VR_GripHapticResetZone( void )
+{
+	// Called when the weapon is not two-handable anymore: forget the zone state,
+	// so the first approach to the next weapon ticks again.
+	vrHapticPendingEvent = -1;
+	vrHapticLastZoneEvent = -1;
+	vrHapticZoneArmed = true;
+}
+
+void VR_GripHapticForgetZoneAnnounce( void )
+{
+	// While the weapon is gripped the box means nothing, so there is no "announced"
+	// zone state to compare with. Otherwise the first entry after a release would
+	// look like a duplicate and stay silent.
+	vrHapticLastZoneEvent = -1;
+}
