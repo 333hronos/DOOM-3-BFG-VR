@@ -8695,6 +8695,27 @@ void idPlayer::UpdateFocus()
 				// from the screen's own plane, so the hand's orientation does not matter.
 				const int offHand = 1 - vr_weaponHand.GetInteger();
 
+				// UI-07: while the PDA or the game menu is rising or already up, the game is
+				// paused and the terminal touch must not run. A touch here sets handInGui and
+				// the pointy pose, which cancels the PDA weapon switch and leaves the menu
+				// state stuck: no menu on screen, movement still blocked.
+				const bool pdaBlocksTouch = game->IsPDAOpen() || game->Shell_IsActive() || commonVr->VR_GAME_PAUSED
+					|| commonVr->PDAforced || commonVr->PDAforcetoggle
+					|| currentWeapon == weapon_pda || idealWeapon.Get() == weapon_pda;
+				if ( pdaBlocksTouch )
+				{
+					// Never leave the terminal with a virtual button held down.
+					if ( vrOffHandTouching && focusUI && focusGUIent )
+					{
+						ev = sys->GenerateMouseButtonEvent( 1, false );
+						command = focusUI->HandleEvent( &ev, gameLocal.time );
+						HandleGuiCommands( focusGUIent, command );
+						vrOffHandTouching = false;
+					}
+					vrOffPrevValid = false;
+					break;
+				}
+
 				// Keep the pointy finger pose while the fingertip is over a screen. When it
 				// leaves, the coarse ray decides, so a hand near the edge does not flicker.
 				if ( offNearPt.x != -1 )
