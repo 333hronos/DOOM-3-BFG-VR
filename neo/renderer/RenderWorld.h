@@ -405,7 +405,7 @@ public:
 	// HAND-02: nearest gui surface to a world point, measured perpendicular to the
 	// screen. Returns x/y in 0..1, the perpendicular distance and the normal pointing
 	// at the point; x = -1 when the point is not over any screen.
-	virtual guiPoint_t		GuiPointTrace( qhandle_t entityHandle, const idVec3& point ) const = 0;
+	virtual guiPoint_t		GuiPointTrace( qhandle_t entityHandle, const idVec3& point, const idVec3& viewOrigin ) const = 0;
 
 	
 	// Traces vs the render model, possibly instantiating a dynamic version, and returns true if something was hit

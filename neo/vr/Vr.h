@@ -428,7 +428,10 @@ enum vrHapticEvent_t
 	// The support hand has left the capture box: "you cannot grab any more".
 	VR_HAPTIC_GRIP_LEAVE,
 	VR_HAPTIC_GRIP_ENGAGE,
-	VR_HAPTIC_GRIP_RELEASE
+	VR_HAPTIC_GRIP_RELEASE,
+	// The support hand lost the weapon because the weapon hand entered a terminal GUI.
+	// Not the player's action, so it gets its own "it slipped out" tick.
+	VR_HAPTIC_GRIP_DROP
 };
 
 void			VR_GripHaptic( int hand, vrHapticEvent_t event );
@@ -484,6 +487,7 @@ extern idCVar	vr_hapticGripReady;
 extern idCVar	vr_hapticGripLeave;
 extern idCVar	vr_hapticGripEngage;
 extern idCVar	vr_hapticGripRelease;
+extern idCVar	vr_hapticGripDrop;
 extern idCVar	vr_hapticGripGap;
 extern idCVar	vr_hapticGripRearmDist;
 

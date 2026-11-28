@@ -1391,7 +1391,7 @@ matter, only how far the fingertip is from the screen and which point of the
 screen is right under it. x = -1 means the point is not over any screen.
 ====================
 */
-guiPoint_t idRenderWorldLocal::GuiPointTrace( qhandle_t entityHandle, const idVec3& point ) const
+guiPoint_t idRenderWorldLocal::GuiPointTrace( qhandle_t entityHandle, const idVec3& point, const idVec3& viewOrigin ) const
 {
 	guiPoint_t pt;
 	pt.x = pt.y = -1;
@@ -1427,6 +1427,12 @@ guiPoint_t idRenderWorldLocal::GuiPointTrace( qhandle_t entityHandle, const idVe
 	idVec3 localPoint;
 	R_GlobalPointToLocal( def->modelMatrix, point, localPoint );
 
+	// The player's view defines which side of the screen is the front. The touch must
+	// only start from that side, otherwise a hand passing through the screen and coming
+	// back would press the same button again from behind.
+	idVec3 localViewOrigin;
+	R_GlobalPointToLocal( def->modelMatrix, viewOrigin, localViewOrigin );
+
 	float bestDistance = 1e30f;
 	bool found = false;
 
@@ -1454,6 +1460,9 @@ guiPoint_t idRenderWorldLocal::GuiPointTrace( qhandle_t entityHandle, const idVe
 			continue;
 		}
 
+		// Positive distance = the point is on the same side as the player (front).
+		const float frontSign = ( plane.Distance( localViewOrigin ) >= 0.0f ) ? 1.0f : -1.0f;
+
 		// Drop a perpendicular from the point onto the screen plane.
 		const idVec3 projected = localPoint - signedDistance * plane.Normal();
 
@@ -1479,12 +1488,12 @@ guiPoint_t idRenderWorldLocal::GuiPointTrace( qhandle_t entityHandle, const idVe
 		pt.x = u;
 		pt.y = v;
 		pt.guiId = shader->GetEntityGui();
-		pt.distance = distance;
+		pt.distance = signedDistance * frontSign;	// positive = the player's side of the screen
 		pt.normal = plane.Normal() * def->parms.axis;
 		pt.normal.Normalize();
-		if ( signedDistance < 0.0f )
+		if ( frontSign < 0.0f )
 		{
-			// Point the normal at the hand, so the caller can find the touch point.
+			// Point the normal at the player, so the caller can find the touch point.
 			pt.normal = -pt.normal;
 		}
 

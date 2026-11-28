@@ -63,24 +63,31 @@ idCVar pm_clientAuthoritative_minSpeedSquared( "pm_clientAuthoritative_minSpeedS
 idCVar vr_wipScale( "vr_wipScale", "1.0", CVAR_FLOAT | CVAR_ARCHIVE, "" );
 
 idCVar vr_debugGui( "vr_debugGui", "1", CVAR_BOOL | CVAR_ARCHIVE, "Debug lines and markers for hand/terminal interaction. 1 = on, 0 = off." );
-idCVar vr_offHandTouchForward( "vr_offHandTouchForward", "4.0", CVAR_FLOAT, "Forward offset from wrist for off-hand fingertip touch ray" );
-idCVar vr_offHandTouchLateral( "vr_offHandTouchLateral", "0.75", CVAR_FLOAT, "Lateral offset from wrist for off-hand fingertip touch ray (towards index finger)" );
-idCVar vr_offHandTouchVertical( "vr_offHandTouchVertical", "0.4", CVAR_FLOAT, "Vertical offset from wrist for off-hand fingertip touch ray" );
+idCVar vr_offHandTouchForward( "vr_offHandTouchForward", "4.0", CVAR_FLOAT | CVAR_ARCHIVE, "Forward offset from wrist for off-hand fingertip touch ray" );
+idCVar vr_offHandTouchLateral( "vr_offHandTouchLateral", "0.75", CVAR_FLOAT | CVAR_ARCHIVE, "Lateral offset from wrist for off-hand fingertip touch ray (towards index finger)" );
+idCVar vr_offHandTouchVertical( "vr_offHandTouchVertical", "0.4", CVAR_FLOAT | CVAR_ARCHIVE, "Vertical offset from wrist for off-hand fingertip touch ray" );
 
 // HAND-02: off-hand terminal touch. The weapon hand already touches GUIs with its rendered
 // index fingertip; the off hand used the flashlight pose plus fixed offsets, so the point
 // was not where the player sees the finger. These CVars keep the old way as a fallback and
 // make the contact depth tunable without a rebuild.
-idCVar vr_touchFingertip( "vr_touchFingertip", "1", CVAR_BOOL | CVAR_ARCHIVE, "Off-hand terminal touch point.\n 1 = rendered index fingertip (same as the weapon hand)\n 0 = controller pose + vr_offHandTouch* offsets" );
+idCVar vr_touchFingertip( "vr_touchFingertip", "0", CVAR_BOOL | CVAR_ARCHIVE, "Off-hand terminal touch point.\n 1 = rendered index fingertip (same as the weapon hand)\n 0 = controller pose + vr_offHandTouch* offsets" );
 idCVar vr_touchRange( "vr_touchRange", "12", CVAR_FLOAT | CVAR_ARCHIVE, "How far (inches) the fingertip can be from a screen and still focus it. Keeps the weapon up when the hand is nowhere near the terminal." );
 idCVar vr_touchDepth( "vr_touchDepth", "0.35", CVAR_FLOAT | CVAR_ARCHIVE, "How close (inches) the fingertip bone must be to the screen to count as a touch. The bone sits about 8-9 mm inside the finger, so 0.35 makes the visible skin touch the screen." );
 idCVar vr_touchRelease( "vr_touchRelease", "0.6", CVAR_FLOAT | CVAR_ARCHIVE, "How far (inches) the fingertip must move away from the screen to release. Must be larger than vr_touchDepth so the touch does not flicker." );
-idCVar vr_hapticTouch( "vr_hapticTouch", "3", CVAR_FLOAT | CVAR_ARCHIVE, "Length of the terminal touch tick, ms, sent to the hand that touched. 0 = off. The weapon hand's touch gives about 3 ms." );
+idCVar vr_hapticTouch( "vr_hapticTouch", "1", CVAR_FLOAT | CVAR_ARCHIVE, "Length of the terminal touch tick, ms, sent to the hand that touched. 0 = off. 1 is a light click; 3 is a firmer one." );
 
 // HAND-02: the off-hand currently holds the GUI mouse button down. File scope so
 // the focus loss (UpdateFocus) can drop it; a stuck flag would swallow the next touch.
 static bool vrOffHandTouching = false;
+// HAND-02: the fingertip went behind the screen. No new press until it is clearly in
+// front again, otherwise a hand passing through would press the same button twice.
+static bool vrOffHandBehind = false;
 
+// HAND-02: previous frame fingertip, used to catch fast pokes that skip the contact window
+// between two frames. The plane point and normal come from the current frame.
+static idVec3 vrOffPrevTip = vec3_zero;
+static bool vrOffPrevValid = false;
 idCVar vr_guiFocusPitchAdj( "vr_guiFocusPitchAdj", "7", CVAR_FLOAT | CVAR_ARCHIVE, "View pitch adjust to help activate in game Talk to NPC" );
 
 idCVar vr_bx1( "vr_bx1", "5", CVAR_FLOAT, "");
@@ -8308,6 +8315,8 @@ void idPlayer::UpdateFocus()
 	{
 		ClearFocus();
 		vrOffHandTouching = false;
+		vrOffHandBehind = false;
+		vrOffPrevValid = false;
 		raised = false;
 		lowered = false;
 		if ( commonVr->teleportButtonCount != 0 ) return;
@@ -8550,8 +8559,8 @@ void idPlayer::UpdateFocus()
 		offNearPt.distance = -1.0f;
 		if ( game->isVR && touchMode )
 		{
-			offNearPt = gameRenderWorld->GuiPointTrace( ent->GetModelDefHandle(), offFingertip );
-			if ( offNearPt.x != -1 && offNearPt.distance > vr_touchRange.GetFloat() )
+			offNearPt = gameRenderWorld->GuiPointTrace( ent->GetModelDefHandle(), offFingertip, commonVr->lastViewOrigin );
+			if ( offNearPt.x != -1 && idMath::Fabs( offNearPt.distance ) > vr_touchRange.GetFloat() )
 			{
 				// Too far to interact: never steal focus from the weapon hand.
 				offNearPt.x = offNearPt.y = -1;
@@ -8606,6 +8615,8 @@ void idPlayer::UpdateFocus()
 				// new activation
 				// HAND-02: a new screen starts with no finger pressed on the old one.
 				vrOffHandTouching = false;
+				vrOffHandBehind = false;
+				vrOffPrevValid = false;
 				// going to see if we have anything in inventory a gui might be interested in
 				// need to enumerate inventory items
 				
@@ -8688,6 +8699,10 @@ void idPlayer::UpdateFocus()
 				// leaves, the coarse ray decides, so a hand near the edge does not flicker.
 				if ( offNearPt.x != -1 )
 				{
+					// The hand is in the GUI: keep the weapon lowered and the finger pose.
+					// Must be set before any break below, or the weapon flashes for one frame.
+					commonVr->handInGui = true;
+
 					if ( !offHandInGui )
 					{
 						offHandInGui = true;
@@ -8702,6 +8717,8 @@ void idPlayer::UpdateFocus()
 					{
 						offHandInGui = false;
 						SetFlashHandPose();
+						// The pose change moves the fingertip; do not treat it as a poke.
+						vrOffPrevValid = false;
 					}
 				}
 
@@ -8718,6 +8735,11 @@ void idPlayer::UpdateFocus()
 
 				if ( offNearPt.x == -1 )
 				{
+					// Off the screen: the "came through from behind" memory resets, so the
+					// next approach from the front presses again.
+					vrOffHandBehind = false;
+					vrOffPrevValid = false;
+
 					// The fingertip is not over the screen. Release, or the next touch is swallowed.
 					if ( vrOffHandTouching )
 					{
@@ -8730,12 +8752,50 @@ void idPlayer::UpdateFocus()
 				}
 				else
 				{
-					// Off-hand is touching / interacting with the screen!
+					// Off-hand is over the screen. offNearPt.distance is signed: positive on
+					// the player's side, negative when the finger is behind the screen.
+					const float offDistance = offNearPt.distance;
+
+					// Swept check: the fingertip is sampled once per frame, so a fast poke can
+					// jump over the contact window. Measure the previous fingertip against the
+					// current screen plane and test the whole segment, not just the samples.
+					const idVec3 offHitPoint = offFingertip - offNearPt.normal * offDistance;
+
+					// A teleport or a tracking glitch can move the fingertip meters in one frame.
+					// Do not treat such a jump as a poke: ignore the segment in that case.
+					const float offStepSqr = vrOffPrevValid ? ( vrOffPrevTip - offFingertip ).LengthSqr() : 0.0f;
+					const bool offPrevUsable = vrOffPrevValid && ( offStepSqr < 144.0f );	// 12 in = 30 cm
+
+					const float offPrevDistance = offPrevUsable ? ( ( vrOffPrevTip - offHitPoint ) * offNearPt.normal ) : offDistance;
+
+					float offSegmentMin = ( offPrevDistance < offDistance ) ? offPrevDistance : offDistance;
+					if ( offPrevDistance >= 0.0f && offDistance < 0.0f )
+					{
+						offSegmentMin = 0.0f;
+					}
+					const float offSegmentMax = ( offPrevDistance > offDistance ) ? offPrevDistance : offDistance;
+
+					// Contact is decided with the latch state from before this frame, so a fast
+					// front-to-back crossing still presses once.
+					const bool offContact = ( offPrevDistance >= 0.0f ) && ( offSegmentMin < vr_touchDepth.GetFloat() ) && !vrOffHandBehind;
+
+					if ( offSegmentMin < 0.0f )
+					{
+						vrOffHandBehind = true;
+					}
+					if ( offDistance >= 0.0f && offSegmentMax > vr_touchRelease.GetFloat() )
+					{
+						vrOffHandBehind = false;
+					}
+
+					vrOffPrevTip = offFingertip;
+					vrOffPrevValid = true;
+
 					focusTime = gameLocal.time + FOCUS_GUI_TIME;
 
 					if ( vrOffHandTouching )
 					{
-						if ( offNearPt.distance >= vr_touchRelease.GetFloat() )
+						if ( offDistance > vr_touchRelease.GetFloat() || offDistance < -vr_touchRelease.GetFloat() )
 						{
 							ev = sys->GenerateMouseButtonEvent( 1, false );
 							command = focusUI->HandleEvent( &ev, gameLocal.time );
@@ -8753,7 +8813,7 @@ void idPlayer::UpdateFocus()
 						HandleGuiCommands( focusGUIent, command );
 						break;
 					}
-					else if ( offNearPt.distance < vr_touchDepth.GetFloat() )
+					else if ( offContact )
 					{
 						vrOffHandTouching = true;
 
@@ -16191,7 +16251,7 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 		commonVr->nearForegrip = false;
 		bool shouldTwoHand = false;
 
-		if ( isTwoHandWeapon && vr_twoHandedMode.GetInteger() > 0 && commonVr->currentFlashlightPosition != FLASH_HAND && !PDAfixed && !game->IsPDAOpen() && currentWeaponEnum != WEAPON_PDA )
+		if ( isTwoHandWeapon && vr_twoHandedMode.GetInteger() > 0 && commonVr->currentFlashlightPosition != FLASH_HAND && !PDAfixed && !game->IsPDAOpen() && currentWeaponEnum != WEAPON_PDA && !commonVr->handInGui )
 		{
 			int offHand = 1 - currentHand;
 			idVec3 offMotionPos = vec3_zero;
@@ -16392,6 +16452,14 @@ void idPlayer::CalculateViewWeaponPosVR( idVec3 &origin, idMat3 &axis )
 		}
 		else
 		{
+			// HAPT-02: if the weapon was gripped and a hand entered a terminal GUI, the
+			// grip was released by the game, not by the player. Tell the support hand
+			// that the weapon slipped out, once, and no zone ticks on the way out.
+			if ( commonVr->handInGui && vrGripWasGripping )
+			{
+				VR_GripHaptic( 1 - currentHand, VR_HAPTIC_GRIP_DROP );
+			}
+
 			commonVr->isTwoHanding = false;
 			wasTwoHanding = false;
 

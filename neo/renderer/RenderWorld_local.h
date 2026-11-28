@@ -135,7 +135,7 @@ public:
 	virtual exitPortal_t	GetPortal( int areaNum, int portalNum );
 	
 	virtual	guiPoint_t		GuiTrace( qhandle_t entityHandle, idAnimator* animator, const idVec3 start, const idVec3 end ) const; // Koz added animator
-	virtual guiPoint_t		GuiPointTrace( qhandle_t entityHandle, const idVec3& point ) const;
+	virtual guiPoint_t		GuiPointTrace( qhandle_t entityHandle, const idVec3& point, const idVec3& viewOrigin ) const;
 	virtual bool			ModelTrace( modelTrace_t& trace, qhandle_t entityHandle, const idVec3& start, const idVec3& end, const float radius ) const;
 	virtual bool			Trace( modelTrace_t& trace, const idVec3& start, const idVec3& end, const float radius, bool skipDynamic = true, bool skipPlayer = false ) const;
 	virtual bool			FastWorldTrace( modelTrace_t& trace, const idVec3& start, const idVec3& end ) const;

@@ -56,6 +56,7 @@ idCVar vr_hapticGripLeave( "vr_hapticGripLeave", "3", CVAR_FLOAT | CVAR_ARCHIVE 
 idCVar vr_hapticGripEngage( "vr_hapticGripEngage", "0", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the 'grip engaged' tick, ms. 0 = off: the button press is felt anyway.", 0.0f, 100.0f );
 idCVar vr_hapticGripRelease( "vr_hapticGripRelease", "0", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the 'grip released' tick, ms. 0 = off.", 0.0f, 100.0f );
 idCVar vr_hapticGripGap( "vr_hapticGripGap", "60", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Base spacing between two zone ticks, ms. The real spacing adds 2x(ready+leave) so longer ticks stay distinguishable. 0 = no spacing.", 0.0f, 500.0f );
+idCVar vr_hapticGripDrop( "vr_hapticGripDrop", "6", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the tick when the weapon slips out of the support hand because the other hand entered a terminal, ms. 0 = off.", 0.0f, 100.0f );
 idCVar vr_hapticGripRearmDist( "vr_hapticGripRearmDist", "2", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "How far (cm) the support hand must get outside the grip box before a new zone entry ticks again. Stops chatter at the edge.", 0.0f, 20.0f );
 
 // T-01: debug visualization of the grip geometry. Not archived on purpose: back to default after restart.
@@ -2412,6 +2413,7 @@ static float VR_HapticEventLengthMs( vrHapticEvent_t event )
 		case VR_HAPTIC_GRIP_READY:		return vr_hapticGripReady.GetFloat();
 		case VR_HAPTIC_GRIP_LEAVE:		return vr_hapticGripLeave.GetFloat();
 		case VR_HAPTIC_GRIP_ENGAGE:		return vr_hapticGripEngage.GetFloat();
+		case VR_HAPTIC_GRIP_DROP:		return vr_hapticGripDrop.GetFloat();
 		case VR_HAPTIC_GRIP_RELEASE:	return vr_hapticGripRelease.GetFloat();
 		default:						return 0.0f;
 	}
