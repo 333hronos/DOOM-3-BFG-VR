@@ -62,10 +62,25 @@ idCVar pm_clientAuthoritative_minSpeedSquared( "pm_clientAuthoritative_minSpeedS
 
 idCVar vr_wipScale( "vr_wipScale", "1.0", CVAR_FLOAT | CVAR_ARCHIVE, "" );
 
-idCVar vr_debugGui( "vr_debugGui", "0", CVAR_BOOL, "" );
+idCVar vr_debugGui( "vr_debugGui", "1", CVAR_BOOL | CVAR_ARCHIVE, "Debug lines and markers for hand/terminal interaction. 1 = on, 0 = off." );
 idCVar vr_offHandTouchForward( "vr_offHandTouchForward", "4.0", CVAR_FLOAT, "Forward offset from wrist for off-hand fingertip touch ray" );
 idCVar vr_offHandTouchLateral( "vr_offHandTouchLateral", "0.75", CVAR_FLOAT, "Lateral offset from wrist for off-hand fingertip touch ray (towards index finger)" );
 idCVar vr_offHandTouchVertical( "vr_offHandTouchVertical", "0.4", CVAR_FLOAT, "Vertical offset from wrist for off-hand fingertip touch ray" );
+
+// HAND-02: off-hand terminal touch. The weapon hand already touches GUIs with its rendered
+// index fingertip; the off hand used the flashlight pose plus fixed offsets, so the point
+// was not where the player sees the finger. These CVars keep the old way as a fallback and
+// make the contact depth tunable without a rebuild.
+idCVar vr_touchFingertip( "vr_touchFingertip", "1", CVAR_BOOL | CVAR_ARCHIVE, "Off-hand terminal touch point.\n 1 = rendered index fingertip (same as the weapon hand)\n 0 = controller pose + vr_offHandTouch* offsets" );
+idCVar vr_touchRange( "vr_touchRange", "12", CVAR_FLOAT | CVAR_ARCHIVE, "How far (inches) the fingertip can be from a screen and still focus it. Keeps the weapon up when the hand is nowhere near the terminal." );
+idCVar vr_touchDepth( "vr_touchDepth", "0.35", CVAR_FLOAT | CVAR_ARCHIVE, "How close (inches) the fingertip bone must be to the screen to count as a touch. The bone sits about 8-9 mm inside the finger, so 0.35 makes the visible skin touch the screen." );
+idCVar vr_touchRelease( "vr_touchRelease", "0.6", CVAR_FLOAT | CVAR_ARCHIVE, "How far (inches) the fingertip must move away from the screen to release. Must be larger than vr_touchDepth so the touch does not flicker." );
+idCVar vr_hapticTouch( "vr_hapticTouch", "3", CVAR_FLOAT | CVAR_ARCHIVE, "Length of the terminal touch tick, ms, sent to the hand that touched. 0 = off. The weapon hand's touch gives about 3 ms." );
+
+// HAND-02: the off-hand currently holds the GUI mouse button down. File scope so
+// the focus loss (UpdateFocus) can drop it; a stuck flag would swallow the next touch.
+static bool vrOffHandTouching = false;
+
 idCVar vr_guiFocusPitchAdj( "vr_guiFocusPitchAdj", "7", CVAR_FLOAT | CVAR_ARCHIVE, "View pitch adjust to help activate in game Talk to NPC" );
 
 idCVar vr_bx1( "vr_bx1", "5", CVAR_FLOAT, "");
@@ -8202,6 +8217,9 @@ idClipModel* idPlayer::LookForFocusIdAI()
 	return NULL; // view didn't hit NPC
 }
 
+// Defined below, next to the other VR debug helpers.
+static void VRDebugDrawSphere( const idVec4& color, const idVec3& origin, float radius );
+
 /*
 ================
 idPlayer::UpdateFocus
@@ -8289,6 +8307,7 @@ void idPlayer::UpdateFocus()
 	if ( focusTime <= gameLocal.time || commonVr->teleportButtonCount != 0) // Koz kill the focus and drop the hand if teleport pressed.
 	{
 		ClearFocus();
+		vrOffHandTouching = false;
 		raised = false;
 		lowered = false;
 		if ( commonVr->teleportButtonCount != 0 ) return;
@@ -8381,13 +8400,35 @@ void idPlayer::UpdateFocus()
 	idBounds bounds( start );
 	bounds.AddPoint( end );
 
-	if ( vr_guiMode.GetInteger() == 2 && commonVr->VR_USE_MOTION_CONTROLS )
+	const bool touchMode = ( vr_guiMode.GetInteger() == 2 && commonVr->VR_USE_MOTION_CONTROLS );
+
+	// HAND-02: the off-hand fingertip is the touch point. Computed once here so it can
+	// also widen the search area: a blind poke must find the terminal without a ray.
+	idVec3 offHandPos = vec3_zero;
+	idMat3 offHandAxis = mat3_identity;
+	idVec3 offFingertip = vec3_zero;
+	bool haveFingertip = false;
+	if ( game->isVR && touchMode )
 	{
-		idVec3 offStart = vec3_zero;
-		idMat3 offAxis = mat3_identity;
-		CalculateViewOffHandPosVR( offStart, offAxis );
-		bounds.AddPoint( offStart + offAxis[0] * 24.0f );
-		bounds.AddPoint( offStart );
+		CalculateViewOffHandPosVR( offHandPos, offHandAxis );
+
+		if ( vr_touchFingertip.GetBool() )
+		{
+			haveFingertip = GetOffHandFingertipVR( offFingertip );
+		}
+		if ( !haveFingertip )
+		{
+			const int offHand = 1 - vr_weaponHand.GetInteger();
+			const float lateralSign = ( offHand == 0 ) ? -vr_offHandTouchLateral.GetFloat() : vr_offHandTouchLateral.GetFloat();
+			offFingertip = offHandPos
+				+ offHandAxis[0] * vr_offHandTouchForward.GetFloat()
+				+ offHandAxis[1] * lateralSign
+				+ offHandAxis[2] * vr_offHandTouchVertical.GetFloat();
+		}
+
+		bounds.AddPoint( offHandPos + offHandAxis[0] * 24.0f );
+		bounds.AddPoint( offHandPos );
+		bounds.AddPoint( offFingertip );
 	}
 	
 	listedClipModels = gameLocal.clip.ClipModelsTouchingBounds( bounds, -1, clipModelList, MAX_GENTITIES );
@@ -8497,20 +8538,38 @@ void idPlayer::UpdateFocus()
 
 		ent->GetAnimator();
 		pt = gameRenderWorld->GuiTrace( ent->GetModelDefHandle(), ent->GetAnimator(), start, end ); // Koz
-		if ( pt.x == -1 && vr_guiMode.GetInteger() == 2 && commonVr->VR_USE_MOTION_CONTROLS )
+
+		// HAND-02: the off hand finds the screen with its fingertip, not with a ray, so a
+		// blind poke from any hand angle still works. The point lookup is cheap and only
+		// runs for entities already near the hands.
+		guiPoint_t offNearPt;
+		offNearPt.x = offNearPt.y = -1;
+		offNearPt.fraction = 1.0f;
+		offNearPt.guiId = 0;
+		offNearPt.normal = vec3_zero;
+		offNearPt.distance = -1.0f;
+		if ( game->isVR && touchMode )
 		{
-			idVec3 offStart = vec3_zero;
-			idMat3 offAxis = mat3_identity;
-			CalculateViewOffHandPosVR( offStart, offAxis );
-			idVec3 offEnd = offStart + offAxis[0] * scanRange;
-			pt = gameRenderWorld->GuiTrace( ent->GetModelDefHandle(), ent->GetAnimator(), offStart, offEnd );
+			offNearPt = gameRenderWorld->GuiPointTrace( ent->GetModelDefHandle(), offFingertip );
+			if ( offNearPt.x != -1 && offNearPt.distance > vr_touchRange.GetFloat() )
+			{
+				// Too far to interact: never steal focus from the weapon hand.
+				offNearPt.x = offNearPt.y = -1;
+				offNearPt.distance = -1.0f;
+			}
+		}
+
+		if ( pt.x == -1 && touchMode )
+		{
+			idVec3 offEnd = offHandPos + offHandAxis[0] * scanRange;
+			pt = gameRenderWorld->GuiTrace( ent->GetModelDefHandle(), ent->GetAnimator(), offHandPos, offEnd );
 			if ( pt.x != -1 && !offHandInGui )
 			{
 				offHandInGui = true;
 				SetFlashHandPose();
 			}
 		}
-		if ( pt.x != -1 )
+		if ( pt.x != -1 || offNearPt.x != -1 )
 		{
 			// we have a hit
 			renderEntity_t* focusGUIrenderEntity = ent->GetRenderEntity();
@@ -8519,11 +8578,12 @@ void idPlayer::UpdateFocus()
 				continue;
 			}
 
-			if ( pt.guiId == 1 )
+			const int focusGuiId = ( offNearPt.x != -1 ) ? offNearPt.guiId : pt.guiId;
+			if ( focusGuiId == 1 )
 			{
 				ui = focusGUIrenderEntity->gui[0];
 			}
-			else if ( pt.guiId == 2 )
+			else if ( focusGuiId == 2 )
 			{
 				ui = focusGUIrenderEntity->gui[1];
 			}
@@ -8544,6 +8604,8 @@ void idPlayer::UpdateFocus()
 			if ( oldFocus != ent )
 			{
 				// new activation
+				// HAND-02: a new screen starts with no finger pressed on the old one.
+				vrOffHandTouching = false;
 				// going to see if we have anything in inventory a gui might be interested in
 				// need to enumerate inventory items
 				
@@ -8618,14 +8680,13 @@ void idPlayer::UpdateFocus()
 			}
 			else
 			{
-				// Check off-hand (free hand) approaching / touching GUI
-				idVec3 offHandPos = vec3_zero;
-				idMat3 offHandAxis = mat3_identity;
-				CalculateViewOffHandPosVR( offHandPos, offHandAxis );
-				idVec3 offEnd = offHandPos + offHandAxis[0] * scanRange;
+				// HAND-02: the off hand touches with the fingertip point. The distance comes
+				// from the screen's own plane, so the hand's orientation does not matter.
+				const int offHand = 1 - vr_weaponHand.GetInteger();
 
-				guiPoint_t offAimPt = gameRenderWorld->GuiTrace( focusGUIent->GetModelDefHandle(), focusGUIent->GetAnimator(), offHandPos, offEnd );
-				if ( offAimPt.x != -1 )
+				// Keep the pointy finger pose while the fingertip is over a screen. When it
+				// leaves, the coarse ray decides, so a hand near the edge does not flicker.
+				if ( offNearPt.x != -1 )
 				{
 					if ( !offHandInGui )
 					{
@@ -8633,101 +8694,89 @@ void idPlayer::UpdateFocus()
 						SetFlashHandPose();
 					}
 				}
-				else
+				else if ( offHandInGui )
 				{
-					if ( offHandInGui )
+					idVec3 offEnd = offHandPos + offHandAxis[0] * scanRange;
+					guiPoint_t offAimPt = gameRenderWorld->GuiTrace( focusGUIent->GetModelDefHandle(), focusGUIent->GetAnimator(), offHandPos, offEnd );
+					if ( offAimPt.x == -1 )
 					{
 						offHandInGui = false;
 						SetFlashHandPose();
 					}
 				}
 
-				trace_t offTrace;
-				gameLocal.clip.TracePoint( offTrace, offHandPos, offEnd, MASK_SHOT_RENDERMODEL, this );
-				idVec3 offSurfaceNormal = ( offTrace.fraction < 1.0f ) ? -offTrace.c.normal : offHandAxis[0];
-
-				int offHand = 1 - vr_weaponHand.GetInteger();
-				float lateralSign = ( offHand == 0 ) ? -vr_offHandTouchLateral.GetFloat() : vr_offHandTouchLateral.GetFloat();
-				idVec3 offFingertip = offHandPos 
-					+ offHandAxis[0] * vr_offHandTouchForward.GetFloat() 
-					+ offHandAxis[1] * lateralSign 
-					+ offHandAxis[2] * vr_offHandTouchVertical.GetFloat();
-
-				const float fForwDist = 1.0f;
-				const float fBackwDist = 12.0f;
-
-				idVec3 offScanStart = offFingertip - fBackwDist * offSurfaceNormal;
-				idVec3 offScanEnd = offFingertip + fForwDist * offSurfaceNormal;
-
 				if ( vr_debugGui.GetBool() )
 				{
-					gameRenderWorld->DebugLine( colorGreen, offScanStart, offScanEnd, 20, true );
-					gameRenderWorld->DebugLine( colorRed, offFingertip - offHandAxis[1] * 0.5f, offFingertip + offHandAxis[1] * 0.5f, 20, true );
+					VRDebugDrawSphere( haveFingertip ? colorCyan : colorYellow, offFingertip, 0.6f );
+					if ( offNearPt.x != -1 )
+					{
+						const idVec3 offHitPoint = offFingertip - offNearPt.normal * offNearPt.distance;
+						VRDebugDrawSphere( colorRed, offHitPoint, 0.5f );
+						gameRenderWorld->DebugLine( colorGreen, offFingertip, offHitPoint, 20, false );
+					}
 				}
 
-				guiPoint_t offPt = gameRenderWorld->GuiTrace( focusGUIent->GetModelDefHandle(), focusGUIent->GetAnimator(), offScanStart, offScanEnd );
-				if ( offPt.x == -1 )
+				if ( offNearPt.x == -1 )
 				{
-					offPt = gameRenderWorld->GuiTrace( focusGUIent->GetModelDefHandle(), focusGUIent->GetAnimator(), offFingertip - fBackwDist * offHandAxis[0], offFingertip + fForwDist * offHandAxis[0] );
+					// The fingertip is not over the screen. Release, or the next touch is swallowed.
+					if ( vrOffHandTouching )
+					{
+						ev = sys->GenerateMouseButtonEvent( 1, false );
+						command = focusUI->HandleEvent( &ev, gameLocal.time );
+						HandleGuiCommands( focusGUIent, command );
+						vrOffHandTouching = false;
+						break;
+					}
 				}
-
-				if ( offPt.fraction < 1.0f && offPt.x != -1 )
+				else
 				{
 					// Off-hand is touching / interacting with the screen!
 					focusTime = gameLocal.time + FOCUS_GUI_TIME;
 
-					if ( touching )
+					if ( vrOffHandTouching )
 					{
-						if ( offPt.fraction >= 0.94f )
+						if ( offNearPt.distance >= vr_touchRelease.GetFloat() )
 						{
 							ev = sys->GenerateMouseButtonEvent( 1, false );
 							command = focusUI->HandleEvent( &ev, gameLocal.time );
 							HandleGuiCommands( focusGUIent, command );
-							touching = false;
+							vrOffHandTouching = false;
 							break;
 						}
-						else if ( offPt.x != -1 )
-						{
-							ev = sys->GenerateMouseMoveEvent( -2000, -2000 );
-							command = focusUI->HandleEvent( &ev, gameLocal.time );
-							HandleGuiCommands( focusGUIent, command );
 
-							ev = sys->GenerateMouseMoveEvent( offPt.x * SCREEN_WIDTH, offPt.y * SCREEN_HEIGHT );
-							command = focusUI->HandleEvent( &ev, gameLocal.time );
-							HandleGuiCommands( focusGUIent, command );
-							break;
-						}
+						ev = sys->GenerateMouseMoveEvent( -2000, -2000 );
+						command = focusUI->HandleEvent( &ev, gameLocal.time );
+						HandleGuiCommands( focusGUIent, command );
+
+						ev = sys->GenerateMouseMoveEvent( offNearPt.x * SCREEN_WIDTH, offNearPt.y * SCREEN_HEIGHT );
+						command = focusUI->HandleEvent( &ev, gameLocal.time );
+						HandleGuiCommands( focusGUIent, command );
+						break;
 					}
-					else
+					else if ( offNearPt.distance < vr_touchDepth.GetFloat() )
 					{
-						if ( offPt.fraction < 0.94f && offPt.x != -1 )
+						vrOffHandTouching = true;
+
+						ev = sys->GenerateMouseMoveEvent( -2000, -2000 );
+						command = focusUI->HandleEvent( &ev, gameLocal.time );
+						HandleGuiCommands( focusGUIent, command );
+
+						ev = sys->GenerateMouseMoveEvent( offNearPt.x * SCREEN_WIDTH, offNearPt.y * SCREEN_HEIGHT );
+						command = focusUI->HandleEvent( &ev, gameLocal.time );
+						HandleGuiCommands( focusGUIent, command );
+
+						ev = sys->GenerateMouseButtonEvent( 1, true );
+						command = focusUI->HandleEvent( &ev, gameLocal.time );
+						HandleGuiCommands( focusGUIent, command );
+
+						// HAND-02: tick the hand that touched. The global rumble path
+						// (Sys_SetRumble) always ends up on the weapon hand on OpenVR.
+						const int touchMicroSec = int( vr_hapticTouch.GetFloat() * 1000.0f + 0.5f );
+						if ( touchMicroSec >= 1000 )
 						{
-							touching = true;
-
-							ev = sys->GenerateMouseMoveEvent( -2000, -2000 );
-							command = focusUI->HandleEvent( &ev, gameLocal.time );
-							HandleGuiCommands( focusGUIent, command );
-
-							ev = sys->GenerateMouseMoveEvent( offPt.x * SCREEN_WIDTH, offPt.y * SCREEN_HEIGHT );
-							command = focusUI->HandleEvent( &ev, gameLocal.time );
-							HandleGuiCommands( focusGUIent, command );
-
-							ev = sys->GenerateMouseButtonEvent( 1, true );
-							command = focusUI->HandleEvent( &ev, gameLocal.time );
-							HandleGuiCommands( focusGUIent, command );
-
-							// Rumble off-hand controller
-							int offHand = 1 - vr_weaponHand.GetInteger();
-							if ( offHand == 0 )
-							{
-								SetControllerShake( 0.0f, 0, 0.8f, 15 );
-							}
-							else
-							{
-								SetControllerShake( 0.8f, 15, 0.0f, 0 );
-							}
-							break;
+							commonVr->HapticPulseOnHand( offHand, touchMicroSec );
 						}
+						break;
 					}
 				}
 
@@ -15825,6 +15874,38 @@ void idPlayer::CalculateViewOffHandPosVR( idVec3& origin, idMat3& axis )
 		origin = GetEyePosition();
 		axis = firstPersonViewAxis;
 	}
+}
+
+/*
+==================
+idPlayer::GetOffHandFingertipVR
+
+HAND-02: world position of the off-hand index fingertip. Uses the same body joint
+the weapon hand already uses for GUI touch, so the touch point is the finger the
+player sees. Returns false when the joint is not available.
+==================
+*/
+bool idPlayer::GetOffHandFingertipVR( idVec3 &tipPos )
+{
+	renderEntity_t *renderEnt = GetRenderEntity();
+	if ( !game->isVR || renderEnt == NULL )
+	{
+		return false;
+	}
+
+	const int offHand = 1 - vr_weaponHand.GetInteger();
+	const jointHandle_t joint = animator.GetJointHandle( offHand == HAND_RIGHT ? "RindexTip" : "LindexTip" );
+	if ( joint == INVALID_JOINT )
+	{
+		return false;
+	}
+
+	idVec3 jointPosLocal = vec3_zero;
+	idMat3 jointAxisLocal = mat3_identity;
+	animator.GetJointTransform( joint, gameLocal.time, jointPosLocal, jointAxisLocal );
+
+	tipPos = jointPosLocal * renderEnt->axis + renderEnt->origin;
+	return true;
 }
 
 // M0.2: grip haptics state - zone edges, engage, release

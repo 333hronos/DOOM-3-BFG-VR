@@ -260,6 +260,8 @@ typedef struct
 	float				x, y;			// 0.0 to 1.0 range if trace hit a gui, otherwise -1
 	int					guiId;			// id of gui ( 0, 1, or 2 ) that the trace happened against
 	float				fraction;		// Koz added fraction of trace completed for touch screens
+	idVec3				normal;			// HAND-02: world surface normal, points back at the trace start; zero when no hit
+	float				distance;		// HAND-02: GuiPointTrace only, perpendicular distance to the screen in world units, -1 when no hit
 } guiPoint_t;
 
 
@@ -399,6 +401,12 @@ public:
 	// This doesn't do any occlusion testing, simply ignoring non-gui surfaces.
 	// start / end are in global world coordinates.
 	virtual guiPoint_t		GuiTrace( qhandle_t entityHandle, idAnimator* animator, const idVec3 start, const idVec3 end ) const = 0; // Koz added animator
+
+	// HAND-02: nearest gui surface to a world point, measured perpendicular to the
+	// screen. Returns x/y in 0..1, the perpendicular distance and the normal pointing
+	// at the point; x = -1 when the point is not over any screen.
+	virtual guiPoint_t		GuiPointTrace( qhandle_t entityHandle, const idVec3& point ) const = 0;
+
 	
 	// Traces vs the render model, possibly instantiating a dynamic version, and returns true if something was hit
 	virtual bool			ModelTrace( modelTrace_t& trace, qhandle_t entityHandle, const idVec3& start, const idVec3& end, const float radius ) const = 0;

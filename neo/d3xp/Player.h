@@ -704,6 +704,7 @@ public:
 	void					CalculateViewWeaponPosVR( idVec3& origin, idMat3& axis );
 	void 					CalculateViewMainHandPosVR( idVec3& origin, idMat3& axis );
 	void 					CalculateViewOffHandPosVR( idVec3& origin, idMat3& axis );
+	bool					GetOffHandFingertipVR( idVec3 &tipPos );
 
 	void					SetHandIKPos( int hand, idVec3 handOrigin, idMat3 handAxis, idQuat rotation, bool isFlashlight = false );
 

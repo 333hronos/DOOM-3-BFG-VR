@@ -1241,6 +1241,8 @@ guiPoint_t idRenderWorldLocal::GuiTrace( qhandle_t entityHandle, idAnimator* ani
 	pt.x = pt.y = -1;
 	pt.fraction = 1.0f; // Koz
 	pt.guiId = 0;
+	pt.distance = -1.0f;
+	pt.normal = vec3_zero;
 
 
 
@@ -1364,6 +1366,10 @@ guiPoint_t idRenderWorldLocal::GuiTrace( qhandle_t entityHandle, idAnimator* ani
 			pt.y = (cursor * axis[1]) / (axisLen[1] * axisLen[1]);
 			pt.guiId = shader->GetEntityGui();
 			pt.fraction = local.fraction;
+			// HAND-02: the screen's own normal, so a touch can be measured perpendicular
+			// to the screen instead of along whatever the hand's blind ray happened to hit.
+			pt.normal = local.normal * def->parms.axis;
+			pt.normal.Normalize();
 			return pt;
 		}
 	}
@@ -1374,6 +1380,120 @@ guiPoint_t idRenderWorldLocal::GuiTrace( qhandle_t entityHandle, idAnimator* ani
 
 
 
+
+/*
+====================
+idRenderWorldLocal::GuiPointTrace
+
+HAND-02: nearest gui surface to a world point, measured perpendicular to the
+screen. Used by the off-hand fingertip touch: the hand's orientation does not
+matter, only how far the fingertip is from the screen and which point of the
+screen is right under it. x = -1 means the point is not over any screen.
+====================
+*/
+guiPoint_t idRenderWorldLocal::GuiPointTrace( qhandle_t entityHandle, const idVec3& point ) const
+{
+	guiPoint_t pt;
+	pt.x = pt.y = -1;
+	pt.fraction = 1.0f;
+	pt.guiId = 0;
+	pt.distance = -1.0f;
+	pt.normal = vec3_zero;
+
+	if ( ( entityHandle < 0 ) || ( entityHandle >= entityDefs.Num() ) )
+	{
+		return pt;
+	}
+
+	idRenderEntityLocal* def = entityDefs[entityHandle];
+	if ( def == NULL )
+	{
+		return pt;
+	}
+
+	idRenderModel* model = def->parms.hModel;
+	if ( model == NULL )
+	{
+		return pt;
+	}
+
+	// GUI screens on terminals are static models. Dynamic ones (the PDA) are handled
+	// by the weapon hand's ray trace, not by this point lookup.
+	if ( ( model->IsDynamicModel() != DM_STATIC ) || ( def->parms.callback != NULL ) )
+	{
+		return pt;
+	}
+
+	idVec3 localPoint;
+	R_GlobalPointToLocal( def->modelMatrix, point, localPoint );
+
+	float bestDistance = 1e30f;
+	bool found = false;
+
+	for ( int i = 0; i < model->NumSurfaces(); i++ )
+	{
+		const modelSurface_t* surf = model->Surface( i );
+		const srfTriangles_t* tri = surf->geometry;
+		if ( tri == NULL || tri->numVerts < 3 || tri->numIndexes < 3 )
+		{
+			continue;
+		}
+
+		const idMaterial* shader = R_RemapShaderBySkin( surf->shader, def->parms.customSkin, def->parms.customShader );
+		if ( shader == NULL || !shader->HasGui() )
+		{
+			continue;
+		}
+
+		// A gui screen is a flat surface: the first triangle gives its plane.
+		const idPlane plane( tri->verts[ tri->indexes[0] ].xyz, tri->verts[ tri->indexes[1] ].xyz, tri->verts[ tri->indexes[2] ].xyz );
+		const float signedDistance = plane.Distance( localPoint );
+		const float distance = idMath::Fabs( signedDistance );
+		if ( found && distance >= bestDistance )
+		{
+			continue;
+		}
+
+		// Drop a perpendicular from the point onto the screen plane.
+		const idVec3 projected = localPoint - signedDistance * plane.Normal();
+
+		idVec3 origin;
+		idVec3 axis[3];
+		R_SurfaceToTextureAxis( tri, origin, axis );
+
+		const float len0 = axis[0].Length();
+		const float len1 = axis[1].Length();
+		if ( len0 <= 0.0f || len1 <= 0.0f )
+		{
+			continue;
+		}
+
+		const idVec3 cursor = projected - origin;
+		const float u = ( cursor * axis[0] ) / ( len0 * len0 );
+		const float v = ( cursor * axis[1] ) / ( len1 * len1 );
+		if ( u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f )
+		{
+			continue;
+		}
+
+		pt.x = u;
+		pt.y = v;
+		pt.guiId = shader->GetEntityGui();
+		pt.distance = distance;
+		pt.normal = plane.Normal() * def->parms.axis;
+		pt.normal.Normalize();
+		if ( signedDistance < 0.0f )
+		{
+			// Point the normal at the hand, so the caller can find the touch point.
+			pt.normal = -pt.normal;
+		}
+
+		bestDistance = distance;
+		found = true;
+	}
+
+	return pt;
+}
 
 /*
 ===================
