@@ -2143,7 +2143,9 @@ idWeapon::LowerWeapon
 void idWeapon::LowerWeapon()
 {
 		
-	if ( game->isVR && commonVr->handInGui ) return;// Koz never lower weapon if hand is in gui
+	// Koz never lower weapon if hand is in gui. HAND-06: only refuse a second drop;
+	// the off hand may already be in the GUI when the first drop still has to happen.
+	if ( game->isVR && commonVr->handInGui && hide ) return;
 	if ( commonVr->VR_USE_MOTION_CONTROLS && !owner->GuiActive() && !gameLocal.inCinematic ) return;
 
 	if( !hide )
