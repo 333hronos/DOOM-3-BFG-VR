@@ -32,6 +32,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "Game_local.h"
 #include "../framework/Common_local.h"
 #include "PredictedValue_impl.h"
+#include "../framework/CmdSystem.h"
+#include "../framework/FileSystem.h"
+#include "../framework/File.h"
 
 #include "vr/Vr.h" // Koz
 
@@ -88,6 +91,11 @@ static bool vrOffHandBehind = false;
 // between two frames. The plane point and normal come from the current frame.
 static idVec3 vrOffPrevTip = vec3_zero;
 static bool vrOffPrevValid = false;
+
+
+// HAND-07 hand debug (definitions are next to the other VR debug helpers).
+static void VRHandDebugDraw( idPlayer *player );
+void VR_RegisterHandDebugCommand();
 idCVar vr_guiFocusPitchAdj( "vr_guiFocusPitchAdj", "7", CVAR_FLOAT | CVAR_ARCHIVE, "View pitch adjust to help activate in game Talk to NPC" );
 
 idCVar vr_bx1( "vr_bx1", "5", CVAR_FLOAT, "");
@@ -8746,6 +8754,7 @@ void idPlayer::UpdateFocus()
 				if ( vr_debugGui.GetBool() )
 				{
 					VRDebugDrawSphere( haveFingertip ? colorCyan : colorYellow, offFingertip, 0.6f );
+
 					if ( offNearPt.x != -1 )
 					{
 						const idVec3 offHitPoint = offFingertip - offNearPt.normal * offNearPt.distance;
@@ -13864,9 +13873,11 @@ void idPlayer::Think()
 	{
 		
 		if ( armIK.IsInitialized() ) armIK.Evaluate();
-		
+
 		UpdateAnimation();
-		
+
+		VRHandDebugDraw( this );
+
 		Present();
 		
 		UpdateDamageEffects();
@@ -15842,6 +15853,435 @@ static void VRDebugDrawWeaponJoint( idWeapon* weapon, const char* jointName, con
 	VRDebugDrawCross( color, weaponOrigin + jointPos * weaponAxis, weaponAxis, size );
 }
 
+// ============================================================================
+// HAND-07 hand debug: skeleton, labels, axes and a text dump.
+// Temporary diagnostics. Remove together with vr_dumpHand when HAND-07 closes.
+// ============================================================================
+
+static idCVar vr_debugHandSkeleton( "vr_debugHandSkeleton", "2", CVAR_INTEGER, "Hand skeleton debug: 0 = off, 1 = off hand, 2 = both hands" );
+static idCVar vr_debugHandLabels( "vr_debugHandLabels", "1", CVAR_BOOL, "Draw joint labels in the hand skeleton debug" );
+static idCVar vr_debugHandLabelSize( "vr_debugHandLabelSize", "0.01", CVAR_FLOAT, "Hand debug label text size" );
+static idCVar vr_debugHandLabelOffset( "vr_debugHandLabelOffset", "0.25", CVAR_FLOAT, "Hand debug label offset from the joint, inches" );
+static idCVar vr_debugHandJointSize( "vr_debugHandJointSize", "0.20", CVAR_FLOAT, "Hand debug joint ring radius, inches" );
+
+struct vrHandJointDebug_t
+{
+	const char *	label;
+	int				finger;		// -1 = wrist, 0..4 = thumb..pinky
+	int				row;		// 0 = base .. 3 = tip
+	bool			valid;
+	idVec3			pos;
+	idMat3			axis;
+};
+
+struct vrHandDebug_t
+{
+	bool				valid;
+	bool				hasController;
+	int					hand;
+	idVec3				controllerPos;
+	idMat3				controllerAxis;
+	idMat3				skeletonAxis;
+	int					numJoints;
+	vrHandJointDebug_t	joints[17];
+};
+
+struct vrHandDebugFrame_t
+{
+	vrHandDebug_t	hands[2];
+	idVec3			tip;
+	bool			haveTip;
+};
+
+struct vrHandJointDef_t
+{
+	const char *	suffix;
+	const char *	label;
+	int				finger;
+	int				row;
+};
+
+static const vrHandJointDef_t vrHandJointDefs[] =
+{
+	{ "hand1",		"W",	-1, 0 },
+	{ "thumb1",		"T1",	0, 0 },
+	{ "thumb2",		"T2",	0, 1 },
+	{ "thumb3",		"T3",	0, 2 },
+	{ "index1",		"I1",	1, 0 },
+	{ "index2",		"I2",	1, 1 },
+	{ "index3",		"I3",	1, 2 },
+	{ "indexTip",	"I4",	1, 3 },
+	{ "middle1",	"M1",	2, 0 },
+	{ "middle2",	"M2",	2, 1 },
+	{ "middle3",	"M3",	2, 2 },
+	{ "ring1",		"R1",	3, 0 },
+	{ "ring2",		"R2",	3, 1 },
+	{ "ring3",		"R3",	3, 2 },
+	{ "pinky1",		"P1",	4, 0 },
+	{ "pinky2",		"P2",	4, 1 },
+	{ "pinky3",		"P3",	4, 2 }
+};
+
+static const int vrHandNumJointDefs = ( int )( sizeof( vrHandJointDefs ) / sizeof( vrHandJointDefs[0] ) );
+
+static idVec4 VRHandDebugColor( int finger, int row, float alpha )
+{
+	static const idVec3 base[5] =
+	{
+		idVec3( 0.20f, 0.45f, 1.00f ),	// thumb
+		idVec3( 0.20f, 0.85f, 1.00f ),	// index
+		idVec3( 0.35f, 1.00f, 0.75f ),	// middle
+		idVec3( 0.65f, 1.00f, 0.35f ),	// ring
+		idVec3( 1.00f, 0.95f, 0.30f )	// pinky
+	};
+
+	if ( finger < 0 || finger > 4 )
+	{
+		return idVec4( 1.0f, 1.0f, 1.0f, alpha );
+	}
+
+	float level = 0.45f + 0.18f * row;
+	if ( level > 1.0f )
+	{
+		level = 1.0f;
+	}
+
+	const idVec3 c = base[finger] * level;
+	return idVec4( c.x, c.y, c.z, alpha );
+}
+
+static void VRHandDebugRing( const idVec3 &center, float radius, const idVec4 &color )
+{
+	const int segments = 24;
+	for ( int plane = 0; plane < 3; plane++ )
+	{
+		idVec3 prev = vec3_zero;
+		for ( int i = 0; i <= segments; i++ )
+		{
+			const float angle = ( float )i / ( float )segments * 2.0f * idMath::PI;
+			const float s = idMath::Sin( angle );
+			const float c = idMath::Cos( angle );
+
+			idVec3 p = center;
+			if ( plane == 0 )
+			{
+				p.x += c * radius;
+				p.y += s * radius;
+			}
+			else if ( plane == 1 )
+			{
+				p.x += c * radius;
+				p.z += s * radius;
+			}
+			else
+			{
+				p.y += c * radius;
+				p.z += s * radius;
+			}
+
+			if ( i > 0 )
+			{
+				gameRenderWorld->DebugLine( color, prev, p, 0, false );
+			}
+			prev = p;
+		}
+	}
+}
+
+static void VRHandDebugBone( const idVec3 &start, const idVec3 &end, float radius, const idVec4 &color )
+{
+	const idVec3 dir = end - start;
+	if ( dir.LengthSqr() < 0.0001f )
+	{
+		return;
+	}
+	gameRenderWorld->DebugCone( color, start, dir, radius, radius, 0 );
+}
+
+static const vrHandJointDebug_t *VRHandDebugFindJoint( const vrHandDebug_t &hand, int finger, int row )
+{
+	for ( int i = 0; i < hand.numJoints; i++ )
+	{
+		if ( hand.joints[i].finger == finger && hand.joints[i].row == row )
+		{
+			return &hand.joints[i];
+		}
+	}
+	return NULL;
+}
+
+static void VRHandDebugGatherHand( idPlayer *player, int hand, vrHandDebug_t &out )
+{
+	out.valid = false;
+	out.hasController = false;
+	out.hand = hand;
+	out.numJoints = 0;
+	out.controllerPos = vec3_zero;
+	out.controllerAxis = mat3_identity;
+	out.skeletonAxis = mat3_identity;
+
+	if ( !player || !game->isVR )
+	{
+		return;
+	}
+
+	renderEntity_t *renderEnt = player->GetRenderEntity();
+	if ( !renderEnt )
+	{
+		return;
+	}
+
+	idAnimator *anim = player->GetAnimator();
+	if ( !anim )
+	{
+		return;
+	}
+
+	const char *prefix = ( hand == HAND_RIGHT ) ? "R" : "L";
+
+	for ( int i = 0; i < vrHandNumJointDefs; i++ )
+	{
+		char jointName[64];
+		sprintf( jointName, "%s%s", prefix, vrHandJointDefs[i].suffix );
+
+		const jointHandle_t joint = anim->GetJointHandle( jointName );
+		if ( joint == INVALID_JOINT )
+		{
+			continue;
+		}
+
+		idVec3 posLocal = vec3_zero;
+		idMat3 axisLocal = mat3_identity;
+		anim->GetJointTransform( joint, gameLocal.time, posLocal, axisLocal );
+
+		vrHandJointDebug_t &jointOut = out.joints[out.numJoints++];
+		jointOut.label = vrHandJointDefs[i].label;
+		jointOut.finger = vrHandJointDefs[i].finger;
+		jointOut.row = vrHandJointDefs[i].row;
+		jointOut.valid = true;
+		jointOut.pos = posLocal * renderEnt->axis + renderEnt->origin;
+		jointOut.axis = axisLocal * renderEnt->axis;
+
+		if ( jointOut.finger < 0 )
+		{
+			out.skeletonAxis = jointOut.axis;
+		}
+	}
+
+	if ( hand == ( 1 - vr_weaponHand.GetInteger() ) )
+	{
+		// Off hand: its controller pose is what the touch point should follow.
+		player->CalculateViewOffHandPosVR( out.controllerPos, out.controllerAxis );
+		out.hasController = true;
+	}
+	else
+	{
+		// Main hand: do not call CalculateViewMainHandPosVR here, it has weapon/PDA
+		// side effects and is not needed for the off-hand investigation.
+		out.controllerPos = vec3_zero;
+		out.controllerAxis = mat3_identity;
+	}
+
+	out.valid = ( out.numJoints > 0 );
+}
+
+static void VRHandDebugGather( idPlayer *player, vrHandDebugFrame_t &frame )
+{
+	frame.hands[0].valid = false;
+	frame.hands[1].valid = false;
+	frame.haveTip = false;
+	frame.tip = vec3_zero;
+
+	if ( !player || !game->isVR )
+	{
+		return;
+	}
+
+	VRHandDebugGatherHand( player, HAND_RIGHT, frame.hands[HAND_RIGHT] );
+	VRHandDebugGatherHand( player, HAND_LEFT, frame.hands[HAND_LEFT] );
+	frame.haveTip = player->GetOffHandFingertipVR( frame.tip );
+}
+
+static void VRHandDebugDraw( idPlayer *player )
+{
+	const int mode = vr_debugHandSkeleton.GetInteger();
+	if ( mode <= 0 || !player || !game->isVR )
+	{
+		return;
+	}
+
+	vrHandDebugFrame_t frame;
+	VRHandDebugGather( player, frame );
+
+	const idMat3 &viewAxis = commonVr->lastViewAxis;
+	const int offHand = 1 - vr_weaponHand.GetInteger();
+
+	for ( int handIndex = 0; handIndex < 2; handIndex++ )
+	{
+		if ( mode == 1 && handIndex != offHand )
+		{
+			continue;
+		}
+
+		const vrHandDebug_t &hand = frame.hands[handIndex];
+		if ( !hand.valid )
+		{
+			continue;
+		}
+
+		for ( int i = 0; i < hand.numJoints; i++ )
+		{
+			const vrHandJointDebug_t &joint = hand.joints[i];
+			const float jointSize = vr_debugHandJointSize.GetFloat();
+			const float radius = ( joint.row >= 3 ) ? jointSize * 1.4f : jointSize;
+			VRHandDebugRing( joint.pos, radius, VRHandDebugColor( joint.finger, joint.row, 0.60f ) );
+
+			if ( vr_debugHandLabels.GetBool() )
+			{
+				char labelText[16];
+				sprintf( labelText, "%s%s", ( hand.hand == HAND_RIGHT ) ? "R" : "L", joint.label );
+				const idVec3 labelPos = joint.pos - viewAxis[1] * vr_debugHandLabelOffset.GetFloat() + viewAxis[2] * vr_debugHandLabelOffset.GetFloat();
+				gameRenderWorld->DrawText( labelText, labelPos, vr_debugHandLabelSize.GetFloat(), colorWhite, viewAxis, 0, 0, false );
+			}
+		}
+
+		const vrHandJointDebug_t *wrist = VRHandDebugFindJoint( hand, -1, 0 );
+
+		for ( int i = 0; i < hand.numJoints; i++ )
+		{
+			const vrHandJointDebug_t &joint = hand.joints[i];
+			if ( joint.finger < 0 )
+			{
+				continue;
+			}
+
+			if ( joint.row == 0 )
+			{
+				if ( wrist )
+				{
+					VRHandDebugBone( wrist->pos, joint.pos, 0.05f, VRHandDebugColor( joint.finger, 0, 0.35f ) );
+				}
+			}
+			else
+			{
+				const vrHandJointDebug_t *prev = VRHandDebugFindJoint( hand, joint.finger, joint.row - 1 );
+				if ( prev )
+				{
+					VRHandDebugBone( prev->pos, joint.pos, 0.05f, VRHandDebugColor( joint.finger, joint.row, 0.35f ) );
+				}
+			}
+		}
+
+		if ( wrist )
+		{
+			if ( hand.hasController )
+			{
+				VRDebugDrawAxes( colorBlue, hand.controllerPos, hand.controllerAxis, 4.0f );
+			}
+			VRDebugDrawAxes( colorWhite, wrist->pos, hand.skeletonAxis, 4.0f );
+		}
+	}
+}
+
+static void VRHandDebugWriteHand( idFile *file, const vrHandDebug_t &hand )
+{
+	if ( !file || !hand.valid )
+	{
+		return;
+	}
+
+	const int offHand = 1 - vr_weaponHand.GetInteger();
+	const char *handName = ( hand.hand == HAND_RIGHT ) ? "right" : "left";
+	idAngles angles;
+
+	file->Printf( "hand %s offhand=%d\n", handName, ( hand.hand == offHand ) ? 1 : 0 );
+
+	if ( hand.hasController )
+	{
+		angles = hand.controllerAxis.ToAngles();
+		file->Printf( "  controller pos=%.3f %.3f %.3f angles=%.3f %.3f %.3f\n",
+			hand.controllerPos.x, hand.controllerPos.y, hand.controllerPos.z,
+			angles.yaw, angles.pitch, angles.roll );
+	}
+	else
+	{
+		file->Printf( "  controller not sampled (main hand)\n" );
+	}
+
+	angles = hand.skeletonAxis.ToAngles();
+	file->Printf( "  skeleton axis angles=%.3f %.3f %.3f\n", angles.yaw, angles.pitch, angles.roll );
+
+	for ( int i = 0; i < hand.numJoints; i++ )
+	{
+		const vrHandJointDebug_t &joint = hand.joints[i];
+		angles = joint.axis.ToAngles();
+		file->Printf( "  joint %s%s pos=%.3f %.3f %.3f angles=%.3f %.3f %.3f\n",
+			( hand.hand == HAND_RIGHT ) ? "R" : "L", joint.label,
+			joint.pos.x, joint.pos.y, joint.pos.z,
+			angles.yaw, angles.pitch, angles.roll );
+	}
+}
+
+static void VRHandDebugDump( idPlayer *player, const char *label )
+{
+	if ( !player || !game->isVR )
+	{
+		common->Printf( "vr_dumpHand: no local VR player\n" );
+		return;
+	}
+
+	vrHandDebugFrame_t frame;
+	VRHandDebugGather( player, frame );
+
+	// The engine append mode corrupts repeated writes; each dump gets its own file.
+	static int dumpNumber = 0;
+	char fileName[128];
+	sprintf( fileName, "hand_debug_%d_%03d_%s.log", gameLocal.time, dumpNumber++, label );
+
+	idFile *file = fileSystem->OpenFileWrite( fileName, "fs_savepath" );
+	if ( !file )
+	{
+		common->Printf( "vr_dumpHand: cannot open %s\n", fileName );
+		return;
+	}
+
+	file->Printf( "=== DUMP time=%d label=%s ===\n", gameLocal.time, label );
+	file->Printf( "weaponHand=%d touchFingertip=%d flashPitch=%.2f handInGui=%d\n",
+		vr_weaponHand.GetInteger(), vr_touchFingertip.GetInteger(),
+		vr_motionFlashPitchAdj.GetFloat(), commonVr->handInGui ? 1 : 0 );
+
+	if ( frame.haveTip )
+	{
+		file->Printf( "offTip pos=%.3f %.3f %.3f\n", frame.tip.x, frame.tip.y, frame.tip.z );
+	}
+
+	VRHandDebugWriteHand( file, frame.hands[HAND_RIGHT] );
+	VRHandDebugWriteHand( file, frame.hands[HAND_LEFT] );
+	file->Printf( "=== END ===\n" );
+
+	delete file;
+
+	common->Printf( "vr_dumpHand: wrote %s\n", fileName );
+}
+
+static void VR_DumpHand_f( const idCmdArgs &args )
+{
+	idPlayer *player = gameLocal.GetLocalPlayer();
+	const char *label = ( args.Argc() > 1 ) ? args.Argv( 1 ) : "dump";
+	VRHandDebugDump( player, label );
+}
+
+void VR_RegisterHandDebugCommand()
+{
+	// Game commands are removed when the game shuts down, so re-register on every
+	// game init. Remove first so a same-session re-init cannot create a duplicate.
+	cmdSystem->RemoveCommand( "vr_dumpHand" );
+	cmdSystem->AddCommand( "vr_dumpHand", VR_DumpHand_f, CMD_FL_GAME, "writes a hand debug snapshot to hand_debug.log" );
+
+	// HAND-07: ready-to-use key for the dump session (numpad 0).
+	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "bind KP_0 \"vr_dumpHand dump\"\n" );
+}
+
 void idPlayer::CalculateViewMainHandPosVR(idVec3& origin, idMat3& axis)
 {
 	static idAngles angles;
@@ -16673,6 +17113,7 @@ Koz idPlayer::SetHandIKPos
 Set the position for the hand based on weapon origin
 ==============
 */
+
 void idPlayer::SetHandIKPos( int hand, idVec3 handOrigin, idMat3 handAxis, idQuat rotation, bool isFlashlight )
 {
 	// this is for arm IK when viewing player body	
@@ -18901,7 +19342,10 @@ void idPlayer::ClientThink( const int curTime, const float fraction, const bool 
 	if( !gameLocal.inCinematic )
 	{
 		if ( armIK.IsInitialized() ) armIK.Evaluate();
+
 		UpdateAnimation();
+
+		VRHandDebugDraw( this );
 	}
 	
 	if( enviroSuitLight.IsValid() )

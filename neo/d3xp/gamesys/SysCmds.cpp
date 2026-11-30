@@ -32,6 +32,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 
+// HAND-07: hand debug command (defined in Player.cpp).
+void VR_RegisterHandDebugCommand();
+
 /*
 ==================
 Cmd_GetFloatArg
@@ -2760,6 +2763,9 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "testid",				Cmd_TestId_f,				CMD_FL_GAME | CMD_FL_CHEAT,	"output the string for the specified id." );
 	
 	cmdSystem->AddCommand( "setActorState",			Cmd_SetActorState_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"Manually sets an actors script state", idGameLocal::ArgCompletion_EntityName );
+
+	// HAND-07: register the hand debug dump command for every game session.
+	VR_RegisterHandDebugCommand();
 }
 
 /*
