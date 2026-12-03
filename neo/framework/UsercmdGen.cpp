@@ -2152,6 +2152,14 @@ void idUsercmdGenLocal::Key( int keyNum, bool down )
 	if( down )
 	{
 		buttonState[ action ]++;
+
+		// UI-06: set the hand in the same call that creates the impulse, so the
+		// game always sees the controller of THIS press. The event-loop hook was
+		// one press late because the impulse path polls the input queues here.
+		if( action == UB_IMPULSE19 || action == UB_IMPULSE40 )
+		{
+			commonVr->NotePdaButtonHand( keyNum );
+		}
 		if( !Inhibited() )
 		{
 			if ( action >= UB_IMPULSE0 && action <= UB_MAX_BUTTONS ) // Koz was UB_IMPULSE31, let it scan through whole list.

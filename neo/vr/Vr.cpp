@@ -57,10 +57,10 @@ idCVar vr_hapticGripEngage( "vr_hapticGripEngage", "0", CVAR_FLOAT | CVAR_ARCHIV
 idCVar vr_hapticGripRelease( "vr_hapticGripRelease", "0", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the 'grip released' tick, ms. 0 = off.", 0.0f, 100.0f );
 idCVar vr_hapticGripGap( "vr_hapticGripGap", "60", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Base spacing between two zone ticks, ms. The real spacing adds 2x(ready+leave) so longer ticks stay distinguishable. 0 = no spacing.", 0.0f, 500.0f );
 idCVar vr_hapticGripDrop( "vr_hapticGripDrop", "6", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "Length of the tick when the weapon slips out of the support hand because the other hand entered a terminal, ms. 0 = off.", 0.0f, 100.0f );
-idCVar vr_hapticGripRearmDist( "vr_hapticGripRearmDist", "2", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "How far (cm) the support hand must get outside the grip box before a new zone entry ticks again. Stops chatter at the edge.", 0.0f, 20.0f );
+idCVar vr_hapticGripRearmDist( "vr_hapticGripRearmDist", "0.1", CVAR_FLOAT | CVAR_ARCHIVE | CVAR_GAME, "How far (cm) the support hand must get outside the grip box before a new zone entry ticks again. Stops chatter at the edge.", 0.0f, 20.0f );
 
-// T-01: debug visualization of the grip geometry. Not archived on purpose: back to default after restart.
-idCVar vr_debugGrip( "vr_debugGrip", "1", CVAR_INTEGER | CVAR_GAME, "Grip debug visualization.\n 0 = Off\n 1 = Grip zones and points\n 2 = Also model attach joints", 0, 2 );
+// T-01: debug visualization of the grip geometry. Archived: the last state survives a restart.
+idCVar vr_debugGrip( "vr_debugGrip", "0", CVAR_INTEGER | CVAR_ARCHIVE | CVAR_GAME, "Grip debug visualization.\n 0 = Off\n 1 = Grip zones and points\n 2 = Also model attach joints\n KP_1 toggles 0/1.", 0, 2 );
 
 // M0.1: live-tunable foregrip anchor per weapon (two-handed grip).
 // Format: three numbers in engine units (inches) = "forward left-right up-down".
@@ -330,6 +330,7 @@ iVr::iVr()
 	PDAforcetoggle = false;
 	PDAforced = false;
 	PDArising = false;
+	pdaButtonHand = -1;
 	gameSavingLoading = false;
 	showingIntroVideo = true;
 	forceLeftStick = true;	// start the PDA in the left menu.
@@ -2044,6 +2045,30 @@ void iVr::HapticPulseOnHand( int hand, int durationMicroSec )
 	}
 
 	m_pHMD->TriggerHapticPulse( deviceNo, 0, (unsigned short)durationMicroSec );
+}
+
+/*
+==============
+iVr::NotePdaButtonHand
+UI-06: map the key that fired _impulse19/_impulse40 to the physical controller.
+K_JOY17-23 = old Touch left, 24-30 = right; K_JOY31-48 = OpenVR left,
+K_JOY49-66 = OpenVR right. Anything else is unknown and falls back to the off hand.
+==============
+*/
+void iVr::NotePdaButtonHand( int keynum )
+{
+	pdaButtonHand = -1;
+
+	if ( ( keynum >= K_JOY17 && keynum <= K_JOY23 ) ||
+		 ( keynum >= K_JOY31 && keynum <= K_JOY48 ) )
+	{
+		pdaButtonHand = HAND_LEFT;
+	}
+	else if ( ( keynum >= K_JOY24 && keynum <= K_JOY30 ) ||
+			  ( keynum >= K_JOY49 && keynum <= K_JOY66 ) )
+	{
+		pdaButtonHand = HAND_RIGHT;
+	}
 }
 
 /*

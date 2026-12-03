@@ -65,7 +65,7 @@ idCVar pm_clientAuthoritative_minSpeedSquared( "pm_clientAuthoritative_minSpeedS
 
 idCVar vr_wipScale( "vr_wipScale", "1.0", CVAR_FLOAT | CVAR_ARCHIVE, "" );
 
-idCVar vr_debugGui( "vr_debugGui", "1", CVAR_BOOL | CVAR_ARCHIVE, "Debug lines and markers for hand/terminal interaction. 1 = on, 0 = off." );
+idCVar vr_debugGui( "vr_debugGui", "0", CVAR_BOOL | CVAR_ARCHIVE, "Debug lines and markers for hand/terminal interaction. 0 = off, 1 = on. KP_2 toggles it." );
 idCVar vr_offHandTouchForward( "vr_offHandTouchForward", "4.0", CVAR_FLOAT | CVAR_ARCHIVE, "Forward offset from wrist for off-hand fingertip touch ray" );
 idCVar vr_offHandTouchLateral( "vr_offHandTouchLateral", "0.75", CVAR_FLOAT | CVAR_ARCHIVE, "Lateral offset from wrist for off-hand fingertip touch ray (towards index finger)" );
 idCVar vr_offHandTouchVertical( "vr_offHandTouchVertical", "0.4", CVAR_FLOAT | CVAR_ARCHIVE, "Vertical offset from wrist for off-hand fingertip touch ray" );
@@ -79,6 +79,8 @@ idCVar vr_touchRange( "vr_touchRange", "12", CVAR_FLOAT | CVAR_ARCHIVE, "How far
 idCVar vr_touchDepth( "vr_touchDepth", "0.35", CVAR_FLOAT | CVAR_ARCHIVE, "How close (inches) the fingertip bone must be to the screen to count as a touch. The bone sits about 8-9 mm inside the finger, so 0.35 makes the visible skin touch the screen." );
 idCVar vr_touchRelease( "vr_touchRelease", "0.6", CVAR_FLOAT | CVAR_ARCHIVE, "How far (inches) the fingertip must move away from the screen to release. Must be larger than vr_touchDepth so the touch does not flicker." );
 idCVar vr_hapticTouch( "vr_hapticTouch", "1", CVAR_FLOAT | CVAR_ARCHIVE, "Length of the terminal touch tick, ms, sent to the hand that touched. 0 = off. 1 is a light click; 3 is a firmer one." );
+idCVar vr_hapticRefuse( "vr_hapticRefuse", "10", CVAR_FLOAT | CVAR_ARCHIVE, "Length of one tick in the 'PDA/menu blocked by a terminal' refusal, ms. The refusal is two ticks. 0 = off.", 0.0f, 100.0f );
+idCVar vr_hapticRefuseGap( "vr_hapticRefuseGap", "100", CVAR_FLOAT | CVAR_ARCHIVE, "Gap between the two refusal ticks, ms.", 0.0f, 500.0f );
 
 // HAND-02: the off-hand currently holds the GUI mouse button down. File scope so
 // the focus loss (UpdateFocus) can drop it; a stuck flag would swallow the next touch.
@@ -10034,6 +10036,71 @@ void idPlayer::UseVehicle()
 
 /*
 ==============
+UI-06: refusal haptics for "PDA/menu while the hand is on a terminal"
+
+Two short ticks: the first one immediately, the second one from VR_HapticRefuseTick()
+a few frames later. A short block after the pair keeps a held button from buzzing.
+==============
+*/
+static int vrRefuseHand = -1;
+static int vrRefuseSecondMs = 0;
+static int vrRefuseBlockMs = 0;
+
+static void VR_HapticRefuse( int hand )
+{
+	const int now = Sys_Milliseconds();
+	if ( now < vrRefuseBlockMs || hand < 0 || hand > 1 )
+	{
+		return;
+	}
+
+	const int microSec = int( vr_hapticRefuse.GetFloat() * 1000.0f + 0.5f );
+	if ( microSec < 1000 )
+	{
+		return;
+	}
+
+	commonVr->HapticPulseOnHand( hand, microSec );
+	vrRefuseHand = hand;
+	vrRefuseSecondMs = now + int( vr_hapticRefuseGap.GetFloat() + 0.5f );
+	vrRefuseBlockMs = now + 250;
+}
+
+static void VR_HapticRefuseTick( void )
+{
+	if ( vrRefuseHand < 0 )
+	{
+		return;
+	}
+
+	const int now = Sys_Milliseconds();
+	if ( now < vrRefuseSecondMs )
+	{
+		return;
+	}
+
+	const int microSec = int( vr_hapticRefuse.GetFloat() * 1000.0f + 0.5f );
+	if ( microSec >= 1000 )
+	{
+		commonVr->HapticPulseOnHand( vrRefuseHand, microSec );
+	}
+	vrRefuseHand = -1;
+}
+
+// UI-06: the hand that pressed the PDA/menu button, recorded in ExecKeyBinding.
+// Fall back to the off hand when the key did not carry a controller.
+static int VR_PdaRefusalHand( void )
+{
+	const int hand = commonVr->pdaButtonHand;
+	if ( hand >= 0 )
+	{
+		return hand;
+	}
+	return 1 - vr_weaponHand.GetInteger();
+}
+
+/*
+==============
 idPlayer::PerformImpulse
 ==============
 */
@@ -10119,12 +10186,21 @@ void idPlayer::PerformImpulse( int impulse )
 					}
 					else if( weapon_pda >= 0 && inventory.pdas.Num() )
 					{
-						
-						common->Printf( "idPlayer::PerformImpulse  calling Select Weapon for PDA\n" );
-						commonVr->pdaToggleTime = Sys_Milliseconds();
-						SetupPDASlot( false );
-						SetupHolsterSlot( false );
-						SelectWeapon(weapon_pda, true);
+						// UI-06: the off hand is on a terminal, so SelectWeapon would refuse.
+						// Say why with a double tick instead of doing nothing.
+						if ( vr_guiMode.GetInteger() == 2 && commonVr->handInGui && focusGUIent
+							&& !game->IsPDAOpen() && !game->Shell_IsActive() )
+						{
+							VR_HapticRefuse( VR_PdaRefusalHand() );
+						}
+						else
+						{
+							common->Printf( "idPlayer::PerformImpulse  calling Select Weapon for PDA\n" );
+							commonVr->pdaToggleTime = Sys_Milliseconds();
+							SetupPDASlot( false );
+							SetupHolsterSlot( false );
+							SelectWeapon(weapon_pda, true);
+						}
 					}
 #if !defined(ID_RETAIL) && !defined(ID_RETAIL_INTERNAL)
 				}
@@ -10281,7 +10357,17 @@ void idPlayer::PerformImpulse( int impulse )
 		{
 			//bring up the system menu
 			
-			if ( !( vr_guiMode.GetInteger() == 2 && commonVr->handInGui ) && ( Sys_Milliseconds() - commonVr->pdaToggleTime > 3000 ) )
+			if ( vr_guiMode.GetInteger() == 2 && commonVr->handInGui )
+			{
+				// UI-06: the off hand is on a terminal. Do not open the menu, but
+				// explain the refusal with two short ticks. Keep the old silent
+				// behaviour when a PDA or the menu is already open.
+				if ( focusGUIent && !game->IsPDAOpen() && !game->Shell_IsActive() )
+				{
+					VR_HapticRefuse( VR_PdaRefusalHand() );
+				}
+			}
+			else if ( Sys_Milliseconds() - commonVr->pdaToggleTime > 3000 )
 			{
 #ifdef _WIN32 //TODO: FIX
 				void Sys_QueEvent( sysEventType_t type, int value, int value2, int ptrLength, void *ptr, int inputDeviceNum );
@@ -13517,6 +13603,8 @@ Called every tic for each player
 */
 void idPlayer::Think()
 {
+	VR_HapticRefuseTick();
+
 	playedTimeResidual += ( gameLocal.time - gameLocal.previousTime );
 	playedTimeSecs += playedTimeResidual / 1000;
 	playedTimeResidual = playedTimeResidual % 1000;
@@ -15861,10 +15949,10 @@ static void VRDebugDrawWeaponJoint( idWeapon* weapon, const char* jointName, con
 
 // ============================================================================
 // HAND-07 hand debug: skeleton, labels, axes and a text dump.
-// Off by default; KP_1 toggles the skeleton, vr_dumpHand writes a snapshot.
+// Off by default; KP_3 toggles the skeleton, vr_dumpHand writes a snapshot.
 // ============================================================================
 
-static idCVar vr_debugHandSkeleton( "vr_debugHandSkeleton", "0", CVAR_INTEGER, "Hand skeleton debug: 0 = off, 1 = off hand, 2 = both hands. Toggle with the KP_1 key." );
+static idCVar vr_debugHandSkeleton( "vr_debugHandSkeleton", "0", CVAR_INTEGER | CVAR_ARCHIVE, "Hand skeleton debug: 0 = off, 1 = off hand, 2 = both hands. KP_3 toggles it." );
 static idCVar vr_debugHandLabels( "vr_debugHandLabels", "1", CVAR_BOOL, "Draw joint labels in the hand skeleton debug" );
 static idCVar vr_debugHandLabelSize( "vr_debugHandLabelSize", "0.01", CVAR_FLOAT, "Hand debug label text size" );
 static idCVar vr_debugHandLabelOffset( "vr_debugHandLabelOffset", "0.25", CVAR_FLOAT, "Hand debug label offset from the joint, inches" );
@@ -16284,9 +16372,12 @@ void VR_RegisterHandDebugCommand()
 	cmdSystem->RemoveCommand( "vr_dumpHand" );
 	cmdSystem->AddCommand( "vr_dumpHand", VR_DumpHand_f, CMD_FL_GAME, "writes a hand debug snapshot to hand_debug.log" );
 
-	// Keep the hand skeleton available for later tasks without a console: KP_1 toggles
-	// it between off (0) and both hands (2). The dump stays on the vr_dumpHand command.
-	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "bind KP_1 \"toggle vr_debugHandSkeleton 2\"\n" );
+	// Debug visuals are all off by default; the numpad keys toggle them per session:
+	// KP_1 = grip zones/points, KP_2 = terminal touch markers, KP_3 = hand skeleton.
+	// The dump stays on the vr_dumpHand command.
+	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "bind KP_1 \"toggle vr_debugGrip 1\"\n" );
+	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "bind KP_2 \"toggle vr_debugGui\"\n" );
+	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "bind KP_3 \"toggle vr_debugHandSkeleton 2\"\n" );
 }
 
 void idPlayer::CalculateViewMainHandPosVR(idVec3& origin, idMat3& axis)

@@ -132,6 +132,8 @@ public:
 	void				MotionControllerSetHapticOculus( float low, float hi );
 	void				MotionControllerSetHapticOpenVR( int hand, unsigned short value );
 	void				HapticPulseOnHand( int hand, int durationMicroSec );
+	// UI-06: remember which physical controller fired the PDA/menu binding.
+	void				NotePdaButtonHand( int keynum );
 	
 	void				MSAAResolve( void );
 	void				FXAAResolve( idImage * leftCurrent, idImage * rightCurrent );
@@ -171,6 +173,9 @@ public:
 	int					currentFlashlightPosition;
 
 	bool				handInGui;
+
+	// UI-06: hand (HAND_LEFT/HAND_RIGHT) whose PDA/menu button was pressed last; -1 = unknown.
+	int					pdaButtonHand;
 
 	bool				vrIsBackgroundSaving;
 
