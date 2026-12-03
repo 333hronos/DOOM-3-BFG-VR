@@ -13717,8 +13717,6 @@ void idPlayer::Think()
 	// Koz
 	UpdateNeckPose();
 	
-	UpdateFocus(); // Koz move here update GUIs, Items, and character interactions.
-
 	UpdateFlashlight();
 	
 	UpdateAir();
@@ -13875,7 +13873,15 @@ void idPlayer::Think()
 		if ( armIK.IsInitialized() ) armIK.Evaluate();
 
 		UpdateAnimation();
+	}
 
+	// HAND-10: the touch point is read from the hand joint and the body transform, so it
+	// must run after the body and the skeleton are updated for this frame. Keep it outside
+	// the pause guard: it also has to release handInGui while paused.
+	UpdateFocus(); // Koz move here update GUIs, Items, and character interactions.
+
+	if ( !g_stopTime.GetBool() ) //&& !commonVr->VR_GAME_PAUSED )  // Koz fixme pause in VR
+	{
 		VRHandDebugDraw( this );
 
 		Present();
@@ -15855,10 +15861,10 @@ static void VRDebugDrawWeaponJoint( idWeapon* weapon, const char* jointName, con
 
 // ============================================================================
 // HAND-07 hand debug: skeleton, labels, axes and a text dump.
-// Temporary diagnostics. Remove together with vr_dumpHand when HAND-07 closes.
+// Off by default; KP_1 toggles the skeleton, vr_dumpHand writes a snapshot.
 // ============================================================================
 
-static idCVar vr_debugHandSkeleton( "vr_debugHandSkeleton", "2", CVAR_INTEGER, "Hand skeleton debug: 0 = off, 1 = off hand, 2 = both hands" );
+static idCVar vr_debugHandSkeleton( "vr_debugHandSkeleton", "0", CVAR_INTEGER, "Hand skeleton debug: 0 = off, 1 = off hand, 2 = both hands. Toggle with the KP_1 key." );
 static idCVar vr_debugHandLabels( "vr_debugHandLabels", "1", CVAR_BOOL, "Draw joint labels in the hand skeleton debug" );
 static idCVar vr_debugHandLabelSize( "vr_debugHandLabelSize", "0.01", CVAR_FLOAT, "Hand debug label text size" );
 static idCVar vr_debugHandLabelOffset( "vr_debugHandLabelOffset", "0.25", CVAR_FLOAT, "Hand debug label offset from the joint, inches" );
@@ -16278,8 +16284,9 @@ void VR_RegisterHandDebugCommand()
 	cmdSystem->RemoveCommand( "vr_dumpHand" );
 	cmdSystem->AddCommand( "vr_dumpHand", VR_DumpHand_f, CMD_FL_GAME, "writes a hand debug snapshot to hand_debug.log" );
 
-	// HAND-07: ready-to-use key for the dump session (numpad 0).
-	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "bind KP_0 \"vr_dumpHand dump\"\n" );
+	// Keep the hand skeleton available for later tasks without a console: KP_1 toggles
+	// it between off (0) and both hands (2). The dump stays on the vr_dumpHand command.
+	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "bind KP_1 \"toggle vr_debugHandSkeleton 2\"\n" );
 }
 
 void idPlayer::CalculateViewMainHandPosVR(idVec3& origin, idMat3& axis)
